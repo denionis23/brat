@@ -1,7 +1,4 @@
 
-/* String from an explicit (pointer, length) pair. C buffers carry their own
- * length; trusting strlen there is how a NUL in the middle silently truncates.
- * Rejects embedded NUL and invalid UTF-8 at the boundary. */
 BFN int utf8_valid(const char *s, bint n) {
     const unsigned char *p = (const unsigned char *)s;
     bint i = 0;
@@ -28,9 +25,6 @@ BFN int utf8_valid(const char *s, bint n) {
     return 1;
 }
 
-/* A NUL-terminated C string becomes a BRAT string only after the cap and
- * UTF-8 checks. The scan stops one byte past the cap, so a string with no
- * terminator in range is refused instead of copied without bound. */
 static Val vstr_c_checked(const char *s, const char *null_msg, const char *bad_msg) {
     size_t n = 0;
     if (!s) { vraise(null_msg); return vnil(); }
@@ -97,28 +91,6 @@ BFN Val vstr_from_ptr(Val p, Val n) {
     return vstrn(src, len);
 }
 
-/* A slice is [base, start, len, kind]: base is a vec or a raw address, kind is
- * 0 for a vec window, 1 for int64 elements, 2 for doubles, 3 for bytes, 4 for
- * int32, 5 for float32. Every access checks against len, so a window over C
- * memory is no less checked than a vec one. The 32-bit kinds exist because a
- * driver hands out blocks of registers and descriptor tables, and a u32 register
- * read as an i64 is the wrong value, not a wider one.
- *
- * Two more shapes carry a slice whose elements are not machine words:
- *
- *   [base, start, len, 6, esize]     a table of C structs, esize bytes apart.
- *                                    Walking records out of a buffer needs no
- *                                    compiler, only the stride: this is a
- *                                    driver's descriptor ring.
- *   [base, start, len, 7, esize, elems]
- *                                    an in-place window over `elems`, a vec of
- *                                    elements built at the point of the call.
- *                                    A table of structs is read-only; this is
- *                                    how a window of structs is *written*
- *                                    without copying as many as it holds, and
- *                                    the elements travel inside the window, so
- *                                    a store cannot outlive its targets.
- * A window whose kind is 7 indexes `elems`; every other kind indexes memory. */
 BFN_HOT Val vat_owned(Val a, Val i);
 
 BFN Vec *_vslice_vec(Val s) {
@@ -308,9 +280,6 @@ BFN Val vslice_set(Val s, Val i, Val v) {
     return vint(0);
 }
 
-/* A `for` over a map iterates a fresh vector of its keys and over a string a
- * fresh vector of its characters; over a vec it walks the vec itself. The loop
- * releases only what it built. */
 BFN Val vchars(Val s);
 BFN void viter_done(Val src, Vec *it) {
     if (src.tag != V_VEC && it) vrc_dec(vvecv(it));
@@ -328,15 +297,6 @@ BFN Vec *viter_vec(Val v) {
     vraise("not iterable"); return NULL;
 }
 
-/* `a[i]`, as a reference the caller owns.
- *
- * The two shapes disagree on ownership: a character of a string is a fresh
- * one-character string (nobody else has it) while an element of a vector is
- * still owned by that vector (an alias). Doing the counting here is what lets
- * the emitter treat an index as an owned value in both cases -- the alternative
- * was `vrc_inc(vat(...))`, which leaked every character a parser read, 13 KB in
- * csv.brat alone.
- */
 BFN_HOT Val vat_owned(Val a, Val i) {
     if (a.tag == V_STRUCT) {
         Map *m = a.as.map;
@@ -366,9 +326,6 @@ BFN_HOT Val vat_owned(Val a, Val i) {
     }
     Val r = vat(a, i);
     if (a.tag == V_STR) return r;
-    /* A failed read hands back the error itself, which owns its own storage;
-     * counting it here would keep the message alive after the catch releases
-     * it -- one leaked Vec per caught out-of-range index. */
     if (verr_pending()) return r;
     return vrc_inc(r);
 }
@@ -390,9 +347,6 @@ BFN_HOT Val vat_cstr_ic(Val a, const char *k, size_t klen, BFieldIC *ic) {
     return r;
 }
 
-/* Internal payload read for `match` variant destructuring (`__at`). Kept
- * separate from `vat` / `vat_owned` so user-level `Ok(1)[1]` raises
- * `index of non-indexable`. */
 BFN Val vtag_at_owned(Val a, Val i) {
     if (a.tag == V_TAG && i.tag == V_INT) {
         bint k = i.as.ival;
@@ -428,19 +382,12 @@ BFN_HOT int vis_true(Val v) {
     }
 }
 
-
 BFN const char *vfmt_double(double x) {
     static BTLS char buf[8][48];
     static BTLS bint k = 0;
     char *b = buf[k++ & 7];
     int p;
     if (x != x) return "nan";
-    /* The shortest mantissa that reads back as x, in exponent form: `%.*g`
-       cannot be used for this, because %g switches to fixed notation whenever
-       the exponent is below its precision, so a 17-digit value at 1e16 came
-       out as `12345678901234568.0` here and as `1.2345678901234568e+16` from
-       fixed-point formatting (decided by decimal exponent, not by
-       precision). */
     if (isinf(x)) return x < 0 ? "-inf" : "inf";
 #if !defined(_WIN32)
     locale_t cloc = _brat_c_locale();
@@ -459,8 +406,6 @@ BFN const char *vfmt_double(double x) {
         int ok = 0;
         if (_bstrtod_c(b, strlen(b), &ok) == x && ok) break;
     }
-    /* repr()'s fixed range, exactly: zero and [1e-4, 1e16). Seventeen digits
-       of 1e-4 end at the twentieth place after the point. */
     if (x == 0.0 || (fabs(x) >= 1e-4 && fabs(x) < 1e16)) {
         for (p = 0; p <= 20; p++) {
             snprintf(b, 48, "%.*f", p, x);
@@ -483,11 +428,8 @@ BFN const char *vfmt_double(double x) {
     return b;
 }
 
-
-/* Defined below (one predicate for the three printers); `print` comes first. */
 BFN bint vtag_closure(Val v);
 
-/* String quote escaping for debug formatting. */
 BFN char vquote(const char *s) {
     return (strchr(s, '\'') && !strchr(s, '"')) ? '"' : '\'';
 }
@@ -710,17 +652,10 @@ done:
     return n;
 }
 
-/* `print` shares the iterative heap-stack walker with `vsprint_len_q` and
-   `vsprint_q`, keeping the same `BRAT_MAX_VALUE_DEPTH` budget with O(1) C stack. */
 BFN void vprint_f(Val v, bint q, FILE *f) {
     (void)vfmt_walk_(v, q, NULL, f);
 }
 BFN void vprint(Val v) {
-    /* Check the nesting before writing anything: `vprint_f` streams straight to
-       the FILE, so a value past the budget would leave half a line on stdout and
-       then fail. `vsprint_len_q` walks the same graph and raises "recursion too
-       deep" without output, so the error path prints nothing -- which is what
-       printing begins. The walk costs what `vtxt`/`vlogv` already pay. */
     if (bval_depth == 0) {
         (void)vsprint_len_q(v, 0);
         if (verr_pending()) return;
@@ -732,14 +667,7 @@ BFN void vprint_err(Val v) {
     vtrace_print_err_line();
     vrc_dec(v);
 }
-/* The newline belongs to a print that succeeded: `vprint` refuses a value past
-   the depth budget without writing, and an unconditional `printf("\n")` would
-   leave a stray empty line on stdout. */
 BFN void vprint_nl(void) { if (!verr_pending()) printf("\n"); }
-/* An error raised inside a callback cannot unwind through the C frames between
- * it and the BRAT caller, so the wrapper must stop here: returning would let C
- * carry on with a value that means nothing. Same words and exit code as an
- * uncaught error at the top level. */
 BFN void vcb_check(Val r) {
     int pending = verr_pending();
     int err = r.tag == V_TAG && r.as.tv && r.as.tv->tag && !strcmp(r.as.tv->tag, "err");
@@ -757,8 +685,6 @@ BFN void vcb_check(Val r) {
 
 BFN bint veq(Val a, Val b);
 
-/* Exact numeric ordering without rounding 64-bit integers through `double`
-   (which loses precision past 2^53). */
 BFN int vcmp_int_double(double d, bint i) {
     if (d != d) return 1;
     if (d >= 9223372036854775808.0) return 1;
@@ -800,7 +726,6 @@ static bint vcmp_is_num(Val v) {
     return v.tag == V_INT || v.tag == V_FLOAT || v.tag == V_BOOL;
 }
 
-/* `veq` keeps IEEE: a `nan` is equal to nothing, itself included. */
 static bint veq_num(Val a, Val b) {
     if ((a.tag == V_FLOAT && a.as.fval != a.as.fval) ||
         (b.tag == V_FLOAT && b.as.fval != b.as.fval)) return 0;
@@ -983,15 +908,11 @@ done:
     return res;
 }
 
-
 BFN int vcmp(Val a, Val b);
 BFN_HOT int vcmpt(Val a, Val b, const char *op);
 BFN int vclass(Val v);
 static int vcmp_(Val a, Val b, const char *op);
 
-/* Class of a value for ordering. `<` between `str` and `i64` used to answer
-   with a type rank, a question the program never asked; the runtime refuses
-   it, so the native side does too and both print the same message. */
 BFN int vclass(Val v) {
     switch (v.tag) {
     case V_INT: case V_FLOAT: case V_BOOL: return 1;
@@ -1014,7 +935,6 @@ static int vmixed(Vec *w) {
     return 0;
 }
 
-/* Iterative explicit heap-stack three-way ordering with `BRAT_MAX_VALUE_DEPTH`. */
 static int vcmp_(Val a, Val b, const char *op) {
     bint base_depth = bval_depth;
     BPairFrame sbuf[64];
@@ -1186,8 +1106,6 @@ BFN int vcmp(Val a, Val b) {
 }
 
 BFN_HOT int vcmpt(Val a, Val b, const char *op) {
-    /* Two integers are the hot case -- a loop condition -- and they cannot be
-       a type error, so the answer needs no walk and no operator string. */
     if (a.tag == V_INT && b.tag == V_INT)
         return a.as.ival < b.as.ival ? -1 : a.as.ival > b.as.ival;
     if (vcmp_is_num(a) && vcmp_is_num(b)) {
@@ -1215,7 +1133,6 @@ BFN int vcontains(Val c, Val x) {
 
 BFN bint vsprint_len_q(Val v, bint q);
 BFN bint vsprint_q(Val v, char *o, bint q);
-
 
 BFN Val vnum0(Val v) {
     if (v.tag == V_BOOL) return vint(v.as.b ? 1 : 0);
@@ -1256,9 +1173,6 @@ BFN const char *vtxt(Val v) {
 }
 
 static Val vadd_slow(Val a, Val b);
-/* The int case of `+` is one tag test and an add; the slow path is a string
-   concatenation and a vector copy. Split, so the arithmetic in a loop is a leaf
-   the C compiler can inline and not a call into 200 lines it cannot. */
 BFN_HOT Val vadd(Val a, Val b) {
     if (a.tag == V_INT && b.tag == V_INT)
         return vint((bint)((uint64_t)a.as.ival + (uint64_t)b.as.ival));
@@ -1295,7 +1209,6 @@ static Val vadd_slow(Val a, Val b) {
     }
     a = vnum0(a); b = vnum0(b);
     if (a.tag == V_INT && b.tag == V_INT) {
-
         return vint((bint)((uint64_t)a.as.ival + (uint64_t)b.as.ival));
     }
     if ((a.tag == V_INT || a.tag == V_FLOAT) && (b.tag == V_INT || b.tag == V_FLOAT))
@@ -1309,9 +1222,6 @@ static Val vadd_slow(Val a, Val b) {
     }
     vraise("type error in +"); return vunwind;
 }
-/* In-place string append for the `s = s + x` hot loop. Mutates the
-   buffer only when it is uniquely owned (rc == 1); otherwise falls back to
-   vadd. */
 static Val vadd_self_slow(Val a, Val b) {
     if (a.tag == V_STR && a.sso) {
         const char *sb = (b.tag == V_STR) ? vstr_c(&b) : vtxt(b);
@@ -1338,12 +1248,12 @@ static Val vadd_self_slow(Val a, Val b) {
         if (verr_pending()) return vunwind;
         if (sb) {
             BHead *h = (BHead *)a.as.str - 1;
-            if (!BIS_ARENA(h) && !BIS_IMMORTAL(h)) {
-                bint rc = BRC_VAL(h);
-                if (rc == 1) {
+            if (BRC_LOAD(h) == 1) {
+                {
                     size_t la = (size_t)h->len;
                     size_t lb = (b.tag == V_STR) ? vstr_len_fast(&b) : strlen(sb);
-                    int self_alias = (sb >= a.as.str && sb <= a.as.str + la);
+                    int self_alias = ((uintptr_t)sb >= (uintptr_t)a.as.str &&
+                                      (uintptr_t)sb <= (uintptr_t)(a.as.str + la));
                     size_t sb_off = self_alias ? (size_t)(sb - a.as.str) : 0;
                     if (la > BRAT_MAX_STR || lb > BRAT_MAX_STR - la) {
                         vraise("out of memory");
@@ -1370,7 +1280,6 @@ static Val vadd_self_slow(Val a, Val b) {
                     h->cplen = 0;
                     h->ascii = 0;
                     h->hash = 0;
-                    /* rc stays 1: this function owns the release of the old value */
                     return a;
                 }
             }
@@ -1383,11 +1292,28 @@ static Val vadd_self_slow(Val a, Val b) {
 BFN_HOT Val vadd_self(Val a, Val b) {
     if (a.tag == V_INT && b.tag == V_INT)
         return vint((bint)((uint64_t)a.as.ival + (uint64_t)b.as.ival));
+    if (a.tag == V_STR && !a.sso && a.as.str && b.tag == V_STR) {
+        BHead *h = (BHead *)a.as.str - 1;
+        if (BRC_LOAD(h) == 1) {
+            const char *sb = vstr_c(&b);
+            size_t la = (size_t)h->len;
+            size_t lb = vstr_len_fast(&b);
+            if ((size_t)h->cap > la && lb < (size_t)h->cap - la &&
+                ((uintptr_t)sb < (uintptr_t)a.as.str || (uintptr_t)sb > (uintptr_t)(a.as.str + la))) {
+                if (lb) memcpy(a.as.str + la, sb, lb);
+                a.as.str[la + lb] = '\0';
+                h->len = (bint)(la + lb);
+                h->cplen = 0;
+                h->ascii = 0;
+                h->hash = 0;
+                return a;
+            }
+        }
+    }
     if (a.tag == V_FLOAT && b.tag == V_FLOAT)
         return vfloat(a.as.fval + b.as.fval);
     return vadd_self_slow(a, b);
 }
-
 
 static Val vsub_slow(Val a, Val b);
 BFN_HOT Val vsub(Val a, Val b) {
@@ -1444,7 +1370,6 @@ BFN Val vdiv(Val a, Val b) {
     vraise("type error in /"); return vunwind;
 }
 static Val vmod_slow(Val a, Val b);
-/* Floor-mod with the sign of the divisor, the one definition both paths use. */
 BFN_HOT bint vmod_int(bint x, bint y) {
     if (x == BINT_MIN && y == -1) return 0;
     bint r = x % y;
@@ -1524,7 +1449,6 @@ BFN_HOT Val vbshr(Val a, Val b) {
     if (a.tag == V_INT && b.tag == V_INT) return vint(bshr64(a.as.ival, b.as.ival));
     vraise("type error in >>"); return vunwind;
 }
-/* SWAR-verified cached UTF-8 codepoint length + 7-bit ASCII flag (`O(1)` after first probe). */
 BFN_HOT void vstr_meta(const Val *a, bint *out_cplen, int *out_ascii) {
     if (a->sso) {
         size_t sl = vstr_sso_len(a);
@@ -1593,9 +1517,6 @@ BFN_HOT void vstr_meta(const Val *a, bint *out_cplen, int *out_ascii) {
     *out_ascii = (is_asc > 0) ? 1 : 0;
 }
 
-/* Compare an indexed codepoint with one ASCII byte without constructing a
- * temporary Val. The caller falls back to vat()/vcmpt() for non-ASCII strings
- * and non-integer indices, preserving the language's Unicode semantics. */
 BFN_HOT int vstr_ascii_cmp(Val s, Val idx, unsigned char byte, int *fast) {
     *fast = 0;
     if (s.tag != V_STR || idx.tag != V_INT) return 0;
@@ -1648,9 +1569,6 @@ BFN Val vat(Val a, Val i) {
     if (a.tag == V_STRUCT) {
         Val *o = map_get_v(a.as.map, i);
         if (!o) {
-            /* A map with a struct tag is reported as struct in diagnostics;
-               a record, so a missing entry is a missing *field* (`no field zz`,
-               the word `p.zz` already uses); an untagged map keeps `no key c`. */
             Val ks = vstr_of(i);
             if (verr_pending()) return vunwind;
             const char *ksc = vstr_c(&ks);
@@ -1688,12 +1606,7 @@ BFN Val vat(Val a, Val i) {
 }
 
 static BTLS int _verr_pending;
-/* _verr_exc: 1 for a runtime error, 0 for an `err` value (`raise`) that a
-   callee returns like a normal value. Only exceptions survive a frame. */
 static BTLS int _verr_exc;
-
-/* Raises set a thread-local pending flag; callers check verr_pending() instead
-   of longjmp, which is UB through non-volatile frames at -O2. */
 
 BFN_HOT int verr_pending(void) { return _verr_pending; }
 BFN_HOT int bverr_unlikely(void) {
@@ -1710,8 +1623,6 @@ BFN Val verr_take(void) {
     _verr_exc = 0;
     return e;
 }
-/* Leave one frame: clear an `err` value, keep a runtime exception pending so
-   the enclosing frame (or a try) still sees it. */
 BFN Val verr_leave(void) {
     if (!_verr_exc) {
         Val e = vunwind;
@@ -1721,8 +1632,6 @@ BFN Val verr_leave(void) {
     }
     return vunwind;
 }
-/* A catch binds the first argument of the error it took and releases the
-   envelope immediately while returning an owned reference to the payload. */
 BFN Val verr_catch_part(void) {
     Val e = verr_take();
     _verr_at = NULL;
@@ -1738,10 +1647,8 @@ BFN void verr_catch_discard(void) {
 }
 BFN void vunwind_do(void) { _verr_pending = 1; _verr_exc = 1; }
 
-/* The error owns its message and argument vector. A caught or stored error must not
-   change when a later raise happens on the same thread, so nothing here is static. */
 BFN void vraise(const char *msg) {
-    if (_verr_pending) return;  /* first error wins: a poisoned follow-up must not replace it */
+    if (_verr_pending) return;
     int saved = barena_depth;
     barena_depth = 0;
     Vec *a = vvec();
@@ -1766,7 +1673,6 @@ BFN void vraisef(const char *fmt, const char *arg) {
     while (n > 0 && (buf[n - 1] == '\n' || buf[n - 1] == '\r')) buf[--n] = 0;
     vraise(buf);
 }
-/* A fn or a closure called with the wrong number of arguments. */
 BFN Val varity(bint want, const Vec *args) {
     char m[64];
     snprintf(m, sizeof m, "function wants " BINT_FMT " args, got " BINT_FMT, want,
@@ -1790,18 +1696,13 @@ BFN void vraisev(Val v) {
     vunwind = vnil();
     vrelease(prev);
     Vec *a = vvec();
-    vec_push(a, v);  /* error channel outlives any active arena */
+    vec_push(a, v);
     vunwind = vtagv("err", a);
     barena_depth = saved;
     if (!was_pending) _verr_at = _btrace_cur;
     _verr_pending = 1;
     _verr_exc = 0;
 }
-/* Language recursion budget: BRAT frames, not C frames. push returns nonzero, without counting
-   the frame, once the budget is spent or, on Linux, once this thread's stack is within
-   BSTACK_MARGIN of its end: a budget of a million frames on an 8 MiB stack would otherwise end
-   in SIGSEGV instead of this error. The margin is what the code that raises the error and
-   unwinds needs, with room for a runtime call that recurses on its own. */
 static BTLS bint _bdepth;
 static bint _bbudget = 2000;
 #if defined(__linux__) || (defined(__APPLE__) && defined(__MACH__)) || defined(_WIN32)
@@ -1978,8 +1879,6 @@ BFN void vbase_set(const char *b) {
     _vslash_norm(vbase_g);
     vbase_ready = 1;
 }
-/* Nonzero on the thread that runs `main`. The caller of a library built from
- * BRAT and a foreign thread inside a callback are other threads. */
 static BTLS int BRAT_UNUSED g_main_self;
 BFN void vargs_set(bint c, char **v) {
     g_main_self = 1;
@@ -2013,8 +1912,6 @@ BFN void vargs_set(bint c, char **v) {
     }
 }
 
-/* Returns 0 on success, -1 when a path has more components than the cap: a
-   silently truncated path could point somewhere else entirely. */
 BFN int vnorm(char *s) {
     _vslash_norm(s);
     char drive[4] = {0};
@@ -2055,11 +1952,6 @@ BFN int vnorm(char *s) {
     return 0;
 }
 
-/* Confine `p` to the program directory (vbase_g); callers must still re-verify
-   the opened fd because realpath() and fopen() are not atomic (TOCTOU). */
-/* `BRAT_FILES=1` is the runner's own opt-out, never the program's: a value of
-   `0`, `no` or a typo must leave the sandbox on, or setting the variable for an
-   unrelated reason would silently disarm it. */
 static int _vfiles_free(void) {
     const char *v = getenv("BRAT_FILES");
     if (!v) return 0;
@@ -2103,7 +1995,7 @@ BFN int _vunder_base(const char *path, const char **rel_out) {
 BFN const char *vconfine(const char *p) {
     if (_vfiles_free()) return p;
     if (!p) return NULL;
-    if (!vbase_ready || !vbase_g[0]) return NULL; /* base must be set first */
+    if (!vbase_ready || !vbase_g[0]) return NULL;
 
     static BTLS char res[8192];
     int rn = _vis_abs_path(p) ? snprintf(res, sizeof res, "%s", p)
@@ -2171,8 +2063,6 @@ BFN const char *vconfine(const char *p) {
                     char combined[8192 + 4096 + 2];
                     *sl = 0;
                     int cn = snprintf(combined, sizeof combined, "%s/%s", res, lbuf);
-                    /* `res` cannot hold what `combined` may: an over-wide path
-                       is refused rather than truncated into a wrong one. */
                     if (cn < 0 || (size_t)cn >= sizeof res) return NULL;
                     memcpy(res, combined, (size_t)cn + 1);
                 }
@@ -2193,8 +2083,6 @@ BFN const char *vconfine(const char *p) {
     return NULL;
 }
 
-/* Re-check the opened file's resolved path against the program directory, and
- * prevent child processes from inheriting open file descriptors/handles. */
 #if defined(_WIN32)
 static int _vhandle_confined(HANDLE h) {
     if (h == INVALID_HANDLE_VALUE || !h) return 0;
@@ -2302,9 +2190,6 @@ BFN int _vfd_confined(int fd) {
 }
 
 #if !defined(_WIN32)
-/* Walk from `vbase_g` to the parent directory of canonical `rp` using `openat`
- * with `O_NOFOLLOW | O_DIRECTORY` so a concurrent directory-to-symlink swap
- * between `vconfine()` and the leaf syscall fails closed with `ELOOP`. */
 static int _vopen_parent_confined(const char *rp, char *leaf_out, size_t leaf_cap, int *escaped) {
     if (escaped) *escaped = 0;
     const char *cur = NULL;
@@ -2435,7 +2320,7 @@ static FILE *_vopen_confined_stream(const char *rp, int write_mode, size_t max_b
     return f;
 #else
     int fd = -1;
-    int wfl = (write_mode == 2) ? (O_WRONLY | O_CREAT | O_APPEND) : (write_mode ? (O_WRONLY | O_CREAT) : O_RDONLY);
+    int wfl = O_NONBLOCK | ((write_mode == 2) ? (O_WRONLY | O_CREAT | O_APPEND) : (write_mode ? (O_WRONLY | O_CREAT) : O_RDONLY));
     if (_vfiles_free()) {
         int fl = wfl | O_CLOEXEC;
         fd = open(rp, fl, 0666);
@@ -2526,9 +2411,6 @@ BFN void bexit_track_val(Val *vp) {
     if (_bexit_roots_n < BEXIT_ROOTS_MAX) _bexit_roots[_bexit_roots_n++] = vp;
 }
 BFN void bexit_untrack_all(void) { _bexit_roots_n = 0; _bexit_main_args = 0; }
-/* Two ways out skip the end of `main`, where the top level lets go of what it
-   holds: `exit()` and an unhandled error. Both release it here. A root is
-   emptied as it is released, so a release that follows finds nothing. */
 BFN void bexit_release(void) {
     for (int i = _bexit_roots_n - 1; i >= 0; i--) {
         Val *vp = _bexit_roots[i];
@@ -2566,9 +2448,6 @@ BFN Val vtime_ms(void) {
     return vint((bint)(t / 10000ULL));
 #else
     struct timespec ts;
-    /* `clock_gettime` rather than C11's `timespec_get`, which `-std=c99` hides.
-       POSIX is already required by `fileno`, `realpath`, `strdup` and `pthread`,
-       and the feature level is asked for in `core.h`. */
     if (clock_gettime(CLOCK_REALTIME, &ts) != 0) { ts.tv_sec = 0; ts.tv_nsec = 0; }
     return vint((bint)((uint64_t)ts.tv_sec * 1000ULL
                        + (uint64_t)ts.tv_nsec / 1000000ULL));
@@ -2649,38 +2528,33 @@ static Val _venv_err(Val v, const char *prefix) {
     return vtagv("err", e);
 }
 
-static Val _venv_lookup(Val v, int want_bytes) {
-    if (v.tag != V_STR || vstr_has_nul(&v)) return vnil();
-    const char *key = vstr_c(&v);
-    if (strchr(key, '=')) return vnil();
-    int blocked = 0;
+static int _venv_name_has(const char *key, size_t klen, const char *pat) {
+    size_t plen = strlen(pat);
+    for (size_t i = 0; i + plen <= klen; i++) {
+        size_t j = 0;
+        while (j < plen && toupper((unsigned char)key[i + j]) == (unsigned char)pat[j]) j++;
+        if (j == plen) return 1;
+    }
+    return 0;
+}
+
+static int _venv_visible(const char *key, size_t klen, const char *val) {
     const char *deny_all = getenv("BRAT_ENV_DENY_ALL");
-    if (deny_all && (strcmp(deny_all, "1") == 0 || strcmp(deny_all, "true") == 0))
-        blocked = 1;
+    if (deny_all && (strcmp(deny_all, "1") == 0 || strcmp(deny_all, "true") == 0)) return 0;
     const char *allow = getenv("BRAT_ENV_ALLOW");
-    if (allow != NULL && !blocked) {
+    if (allow) {
         int found = 0;
-        const char *p = allow;
-        size_t klen = strlen(key);
-        while (*p) {
+        for (const char *p = allow; *p && !found;) {
             while (*p == ' ' || *p == '\t' || *p == ',') p++;
             if (!*p) break;
             const char *start = p;
             while (*p && *p != ',') p++;
             const char *end = p;
             while (end > start && (end[-1] == ' ' || end[-1] == '\t')) end--;
-            if ((size_t)(end - start) == klen && strncmp(start, key, klen) == 0) {
-                found = 1;
-                break;
-            }
+            found = (size_t)(end - start) == klen && memcmp(start, key, klen) == 0;
         }
-        if (!found) blocked = 1;
+        if (!found) return 0;
     }
-    char *upper = (char *)malloc(strlen(key) + 1);
-    if (!upper) vfatal_oom();
-    size_t i = 0;
-    for (; key[i]; i++) upper[i] = (char)toupper((unsigned char)key[i]);
-    upper[i] = 0;
     static const char *deny[] = {
         "SECRET", "KEY", "TOKEN", "PASS", "PASSWORD", "CREDENTIAL", "PRIVATE",
         "DATABASE", "DB_", "AUTH", "DSN", "CONN", "COOKIE", "SESSION", "BEARER",
@@ -2689,11 +2563,17 @@ static Val _venv_lookup(Val v, int want_bytes) {
         "CLOUDFLARE_", "VAULT_", "KUBECONFIG", "WEBHOOK", "SIGNING",
         "CERT", "SALT", "SEED", 0
     };
-    for (int b = 0; deny[b] && !blocked; b++) blocked = strstr(upper, deny[b]) != 0;
-    free(upper);
-    const char *r = blocked ? NULL : getenv(key);
-    if (!blocked && _venv_val_secret(r)) blocked = 1;
-    if (blocked) return _venv_err(v, "env_get refused: ");
+    for (int b = 0; deny[b]; b++)
+        if (_venv_name_has(key, klen, deny[b])) return 0;
+    return !_venv_val_secret(val);
+}
+
+static Val _venv_lookup(Val v, int want_bytes) {
+    if (v.tag != V_STR || vstr_has_nul(&v)) return vnil();
+    const char *key = vstr_c(&v);
+    if (strchr(key, '=')) return vnil();
+    const char *r = getenv(key);
+    if (!_venv_visible(key, strlen(key), r)) return _venv_err(v, "env_get refused: ");
     if (!r) return vnil();
     if (want_bytes) {
         size_t n = strlen(r);
@@ -2728,8 +2608,16 @@ static int r_cls_shorthand(char esc, unsigned uch) {
 
 BFN bint vcp_next(const char *p, unsigned *out);
 
-/* A class member is a code point, so `[é]` holds one character and `[а-я]`
-   is a range of characters. */
+static int r_line_end(const char *p, bint left) {
+    unsigned char c = (unsigned char)p[0];
+    return c == '\n' || c == '\r' ||
+           (c == 0xE2 && left >= 3 && (unsigned char)p[1] == 0x80 && ((unsigned char)p[2] | 1) == 0xA9);
+}
+
+static int r_esc_ok(char e) {
+    return !isalnum((unsigned char)e) || strchr("dDwWsSntr", e) != NULL;
+}
+
 static int r_cls_next(const char **bp, unsigned *out, char *shorthand) {
     const char *b = *bp;
     *shorthand = 0;
@@ -2779,7 +2667,6 @@ static int r_cls_match(const char *body, unsigned uch) {
     return neg ? !found : found;
 }
 
-
 typedef struct { char op; char q; char ch; const char *body; bint x, y; } RInst;
 typedef struct {
     RInst *p;
@@ -2796,9 +2683,6 @@ typedef struct {
 #define BRAT_RE_MAX_INST 65536
 #define BRAT_RE_MAX_REP 1024
 #define BRAT_RE_MAX_GROUPS 64
-/* The pattern compiler recurses once per open group. A thread stack can be
-   512 KiB (macOS) or 1 MiB (Windows), and the instruction limit alone allows
-   some 20,000 levels. */
 #define BRAT_RE_MAX_DEPTH 200
 
 static bint r_emit(RProg *g, char op, bint x, bint y) {
@@ -2829,6 +2713,17 @@ static void r_truncate(RProg *g, bint to) {
     g->n = to;
 }
 
+static int r_lazy(RProg *g) {
+    if (g->i >= g->plen || g->pat[g->i] != '?') return 0;
+    g->i++;
+    return 1;
+}
+
+static void r_split(RProg *g, bint at, bint body, bint after, int lazy) {
+    g->p[at].x = lazy ? after : body;
+    g->p[at].y = lazy ? body : after;
+}
+
 static bint r_emit_tpl(RProg *g, const RInst *tpl, bint tpl_len, bint body, bint body_end) {
     bint dst = g->n, delta = dst - body;
     for (bint k = 0; k < tpl_len; k++) {
@@ -2847,8 +2742,6 @@ static bint r_emit_tpl(RProg *g, const RInst *tpl, bint tpl_len, bint body, bint
     return dst;
 }
 
-/* Whether the instructions [from, to) can be passed without a character.
-   Anchors count as passable: a wrong yes only costs instructions. */
 static int r_nullable(RProg *g, bint from, bint to) {
     bint n = to - from;
     if (n <= 0) return 1;
@@ -2881,8 +2774,6 @@ static int r_nullable(RProg *g, bint from, bint to) {
 }
 
 static int r_parse_bounds(RProg *g, bint *lo_out, bint *hi_out) {
-    /* Caller verified g->pat[g->i] == '{'; advances past '}'.
-     * Sets *hi_out = -1 for unbounded `{n,}`. */
     g->i++;
     if (g->i >= g->plen || !isdigit((unsigned char)g->pat[g->i])) { g->err = 1; return 0; }
     bint lo = 0;
@@ -2930,15 +2821,19 @@ static bint r_atom(RProg *g) {
     if (c == '(') {
         g->i++;
         if (++g->depth > BRAT_RE_MAX_DEPTH) { g->err = 1; return -1; }
-        bint gid = ++g->ngroups;
-        bint sv0 = (gid <= BRAT_RE_MAX_GROUPS) ? r_emit(g, 'v', 2 * gid, 0) : -1;
-        bint inner = r_alt(g);
+        int capture = !(g->i + 1 < g->plen && g->pat[g->i] == '?' && g->pat[g->i + 1] == ':');
+        if (!capture) g->i += 2;
+        bint before = g->ngroups;
+        if (capture && ++g->ngroups > BRAT_RE_MAX_GROUPS) { g->err = 1; return -1; }
+        bint head = r_emit(g, capture ? 'v' : 'x', 2 * before + (capture ? 2 : 0), 0);
+        r_alt(g);
         if (g->err) return -1;
         if (g->i >= g->plen || g->pat[g->i] != ')') { g->err = 1; return -1; }
         g->i++;
         g->depth--;
-        if (gid <= BRAT_RE_MAX_GROUPS) r_emit(g, 'v', 2 * gid + 1, 0);
-        body = (sv0 >= 0) ? sv0 : inner;
+        if (capture) r_emit(g, 'v', 2 * before + 3, 0);
+        g->p[head].y = g->ngroups - before - capture;
+        body = head;
     } else if (c == '[') {
         bint j = g->i + 1;
         bint m = j;
@@ -2946,7 +2841,7 @@ static bint r_atom(RProg *g) {
         if (m < g->plen && g->pat[m] == ']') m++;
         while (m < g->plen && g->pat[m] != ']') {
             if (g->pat[m] == '\\') {
-                if (m + 1 >= g->plen) { g->err = 1; return -1; }
+                if (m + 1 >= g->plen || !r_esc_ok(g->pat[m + 1])) { g->err = 1; return -1; }
                 m += 2;
             } else {
                 m++;
@@ -2982,14 +2877,15 @@ static bint r_atom(RProg *g) {
         else if (e == 'n') { g->p[body].q = 'l'; g->p[body].ch = '\n'; }
         else if (e == 't') { g->p[body].q = 'l'; g->p[body].ch = '\t'; }
         else if (e == 'r') { g->p[body].q = 'l'; g->p[body].ch = '\r'; }
-        else { g->p[body].q = 'l'; g->p[body].ch = e; }
+        else if (e == 'b' || e == 'B') { g->p[body].op = 'w'; g->p[body].x = (e == 'B'); }
+        else if (r_esc_ok(e)) { g->p[body].q = 'l'; g->p[body].ch = e; }
+        else { g->err = 1; return -1; }
     } else {
         g->i++;
         body = r_emit(g, 'c', 0, 0);
         g->p[body].q = 'l';
         g->p[body].ch = c;
     }
-    /* A literal is a whole code point: `é+` repeats the character, not its last byte. */
     while (!g->err && g->p[body].q == 'l' && g->i < g->plen &&
            ((unsigned char)g->pat[g->i] & 0xC0) == 0x80) {
         bint at = r_emit(g, 'c', 0, 0);
@@ -2998,11 +2894,6 @@ static bint r_atom(RProg *g) {
     }
     if (g->err) return -1;
     bint body_end = g->n;
-    /* One rule for an iteration that takes no character, the rule `*` has by
-       coming back to its own split: past the minimum it is dropped and the next
-       alternative of the body is tried, as in ECMAScript. `+`, `?` and `{m,n}`
-       took it and stopped, so `(a?|b)+` found `` in "b" where `(a?|b)*` found
-       `b`. Only a body that can match nothing pays for it. */
     char nq = g->i < g->plen ? g->pat[g->i] : 0;
     int nullable = (nq == '+' || nq == '?' || nq == '{') && r_nullable(g, body, body_end);
     int plus = nullable && nq == '+';
@@ -3010,13 +2901,13 @@ static bint r_atom(RProg *g) {
         bint lo = 1, hi = -1;
         if (plus) g->i++;
         else if (!r_parse_bounds(g, &lo, &hi)) return -1;
+        int lazy = r_lazy(g);
         if (hi == 0) {
             r_truncate(g, sp);
             bint nop = r_emit(g, 'j', 0, 0);
             g->p[nop].x = g->n;
             return nop;
         }
-        /* Keep a clean template of [body .. body_end) before emitting copies. */
         bint tpl_len = body_end - body;
         RInst *tpl = (RInst *)malloc(sizeof(RInst) * (size_t)(tpl_len > 0 ? tpl_len : 1));
         if (!tpl) vfatal_oom();
@@ -3032,18 +2923,14 @@ static bint r_atom(RProg *g) {
             bint star_sp = r_emit(g, 's', 0, 0);
             bint dst = r_emit_tpl(g, tpl, tpl_len, body, body_end);
             r_emit(g, 'j', star_sp, 0);
-            if (!g->err) {
-                g->p[star_sp].x = dst;
-                g->p[star_sp].y = g->n;
-            }
+            if (!g->err) r_split(g, star_sp, dst, g->n, lazy);
         } else if (!g->err && hi > lo) {
             for (bint opt = 0; opt < hi - lo; opt++) {
                 bint opt_sp = r_emit(g, 's', 0, 0);
                 bint dst = r_emit_tpl(g, tpl, tpl_len, body, body_end);
                 if (nullable) r_emit(g, 'z', opt_sp, 0);
                 if (g->err) break;
-                g->p[opt_sp].x = dst;
-                g->p[opt_sp].y = g->n;
+                r_split(g, opt_sp, dst, g->n, lazy);
             }
         }
         free(tpl);
@@ -3059,12 +2946,12 @@ static bint r_atom(RProg *g) {
         g->p[sp].x = body;
         return sp;
     }
+    int lazy = r_lazy(g);
     if (q == '*') {
         bint jmp = r_emit(g, 'j', 0, 0);
         if (g->err) return -1;
         g->p[jmp].x = sp;
-        g->p[sp].x = body;
-        g->p[sp].y = g->n;
+        r_split(g, sp, body, g->n, lazy);
         return sp;
     }
     if (q == '+') {
@@ -3072,16 +2959,14 @@ static bint r_atom(RProg *g) {
         g->p[sp].x = body;
         bint sp2 = r_emit(g, 's', 0, 0);
         if (g->err) return -1;
-        g->p[sp2].x = body;
-        g->p[sp2].y = g->n;
+        r_split(g, sp2, body, g->n, lazy);
         return sp;
     }
     if (nullable) {
         r_emit(g, 'z', sp, 0);
         if (g->err) return -1;
     }
-    g->p[sp].x = body;
-    g->p[sp].y = g->n;
+    r_split(g, sp, body, g->n, lazy);
     return sp;
 }
 
@@ -3096,7 +2981,6 @@ static bint r_seq(RProg *g) {
         if (first_atom < 0) first_atom = a;
     }
     if (g->err) return -1;
-    /* An empty sequence falls through to whatever is emitted after it. */
     g->p[entry].x = (first_atom < 0) ? g->n : first_atom;
     return entry;
 }
@@ -3167,7 +3051,7 @@ static int r_compile_prog_n(RProg *g, const char *pat, bint plen, bint *start_ou
     return 1;
 }
 
-static void re_pike_add(RInst *p, bint pc, bint slen, bint si,
+static void re_pike_add(RInst *p, const char *s, bint pc, bint slen, bint si,
                         bint *out_pcs, bint *out_slots, bint *nout,
                         bint *seen, bint *work_slots, bint nslots,
                         REpsItem *stk, bint stk_cap) {
@@ -3186,7 +3070,6 @@ static void re_pike_add(RInst *p, bint pc, bint slen, bint si,
         if (in->op == 'j') {
             if (sp < stk_cap) { stk[sp].pc = in->x; stk[sp].slot = 0; stk[sp].prev = 0; sp++; }
         } else if (in->op == 's') {
-            /* Push low-priority `y` first, high-priority `x` second (LIFO). */
             if (sp + 2 <= stk_cap) {
                 stk[sp].pc = in->y; stk[sp].slot = 0; stk[sp].prev = 0; sp++;
                 stk[sp].pc = in->x; stk[sp].slot = 0; stk[sp].prev = 0; sp++;
@@ -3195,22 +3078,29 @@ static void re_pike_add(RInst *p, bint pc, bint slen, bint si,
             if (si == 0 && sp < stk_cap) { stk[sp].pc = q + 1; stk[sp].slot = 0; stk[sp].prev = 0; sp++; }
         } else if (in->op == 'e') {
             if (si == slen && sp < stk_cap) { stk[sp].pc = q + 1; stk[sp].slot = 0; stk[sp].prev = 0; sp++; }
-        } else if (in->op == 'v') {
-            if (sp + 2 <= stk_cap) {
+        } else if (in->op == 'w') {
+            int before = si > 0 && r_cls_shorthand('w', (unsigned char)s[si - 1]) == 1;
+            int after = si < slen && r_cls_shorthand('w', (unsigned char)s[si]) == 1;
+            if (((before != after) ^ (int)in->x) && sp < stk_cap) { stk[sp].pc = q + 1; stk[sp].slot = 0; stk[sp].prev = 0; sp++; }
+        } else if (in->op == 'v' || in->op == 'x') {
+            if (sp + 2 + 2 * in->y <= stk_cap) {
                 bint sl = in->x;
-                if (sl >= 0 && sl < nslots) {
+                for (bint k = 0; k < 2 * in->y; k++) {
+                    bint nl = sl + 2 + k;
+                    if (nl < nslots && work_slots[nl] != -1) {
+                        stk[sp].pc = -1; stk[sp].slot = nl; stk[sp].prev = work_slots[nl]; sp++;
+                        work_slots[nl] = -1;
+                    }
+                }
+                if (in->op == 'v' && sl >= 0 && sl < nslots) {
                     stk[sp].pc = -1; stk[sp].slot = sl; stk[sp].prev = work_slots[sl]; sp++;
                     work_slots[sl] = si;
                 }
                 stk[sp].pc = q + 1; stk[sp].slot = 0; stk[sp].prev = 0; sp++;
             }
         } else if (in->op == 'z') {
-            /* The end of an optional iteration that began at split `x`. If the
-               split was passed at this same position the iteration took no
-               character and ends here; the way around it is still open. */
             if (!seen[in->x] && sp < stk_cap) { stk[sp].pc = q + 1; stk[sp].slot = 0; stk[sp].prev = 0; sp++; }
         } else if (in->op == 'f') {
-            /* dead branch */
         } else {
             bint idx = (*nout)++;
             out_pcs[idx] = q;
@@ -3219,12 +3109,12 @@ static void re_pike_add(RInst *p, bint pc, bint slen, bint si,
     }
 }
 
-/* Runs Pike VM starting at offset >= min_from; returns 1 on match and fills
- * `best_slots` (length `nslots = 2 * (capped_groups + 1)`). */
 static int re_pike_search(RProg *g, bint start, const char *s, bint slen,
                           bint min_from, bint *best_slots, bint nslots) {
     bint nprog = g->n;
     bint stk_cap = nprog * 4 + 32;
+    for (bint q = 0; q < nprog; q++)
+        if (g->p[q].op == 'v' || g->p[q].op == 'x') stk_cap += 2 * g->p[q].y;
     bint *list_pcs = (bint *)malloc(sizeof(bint) * (size_t)(nprog + 1));
     bint *next_pcs = (bint *)malloc(sizeof(bint) * (size_t)(nprog + 1));
     bint *seen = (bint *)malloc(sizeof(bint) * (size_t)(nprog + 1));
@@ -3243,10 +3133,9 @@ static int re_pike_search(RProg *g, bint start, const char *s, bint slen,
     bint nlist = 0;
     memset(seen, 0, sizeof(bint) * (size_t)(nprog + 1));
     for (bint si = min_from; si <= slen; si++) {
-        /* A match starts on a code point, never inside one. */
         if (!matched && (si >= slen || ((unsigned char)s[si] & 0xC0) != 0x80)) {
             for (bint z = 0; z < nslots; z++) work_slots[z] = -1;
-            re_pike_add(g->p, start, slen, si, list_pcs, list_slots, &nlist,
+            re_pike_add(g->p, s, start, slen, si, list_pcs, list_slots, &nlist,
                         seen, work_slots, nslots, stk, stk_cap);
         }
         bint nn = 0;
@@ -3264,18 +3153,20 @@ static int re_pike_search(RProg *g, bint start, const char *s, bint slen,
             bint to = pc + 1;
             if (in->q == 'l') { if (s[si] != in->ch) continue; }
             else {
-                /* `.` and a class take one code point: it is tested at its first
-                   byte and the thread waits here while the rest goes by. */
-                if (in->q != 'd' && ((unsigned char)s[si] & 0xC0) != 0x80) {
-                    unsigned cp = 0;
-                    vcp_next(s + si, &cp);
-                    if (!r_cls_match(in->body, cp)) continue;
+                if (((unsigned char)s[si] & 0xC0) != 0x80) {
+                    if (in->q == 'd') {
+                        if (r_line_end(s + si, slen - si)) continue;
+                    } else {
+                        unsigned cp = 0;
+                        vcp_next(s + si, &cp);
+                        if (!r_cls_match(in->body, cp)) continue;
+                    }
                 }
                 if (si + 1 < slen && ((unsigned char)s[si + 1] & 0xC0) == 0x80) to = pc;
             }
             if (nslots > 0)
                 memcpy(work_slots, list_slots + k * nslots, sizeof(bint) * (size_t)nslots);
-            re_pike_add(g->p, to, slen, si + 1, next_pcs, next_slots, &nn,
+            re_pike_add(g->p, s, to, slen, si + 1, next_pcs, next_slots, &nn,
                         next_seen, work_slots, nslots, stk, stk_cap);
         }
         if (si >= slen) break;
@@ -3323,7 +3214,7 @@ BFN Val vre_captures(Val sv, Val pv) {
     RProg g;
     bint start = 0;
     if (!r_compile_prog_n(&g, pat, (bint)vstr_len_fast(&pv), &start)) { vraise("bad regex pattern"); return vnil(); }
-    bint ng = g.ngroups > BRAT_RE_MAX_GROUPS ? BRAT_RE_MAX_GROUPS : g.ngroups;
+    bint ng = g.ngroups;
     bint nslots = 2 * (ng + 1);
     bint *slots = (bint *)malloc(sizeof(bint) * (size_t)nslots);
     if (!slots) { r_free(&g); vfatal_oom(); }
@@ -3371,7 +3262,7 @@ BFN Val vre_replace(Val sv, Val pv, Val rv) {
     bint start = 0;
     if (!r_compile_prog_n(&g, pat, (bint)vstr_len_fast(&pv), &start)) { vraise("bad regex pattern"); return vnil(); }
     bint slen = (bint)vstr_len_fast(&sv), rlen = (bint)vstr_len_fast(&rv);
-    bint ng = g.ngroups > BRAT_RE_MAX_GROUPS ? BRAT_RE_MAX_GROUPS : g.ngroups;
+    bint ng = g.ngroups;
     bint nslots = 2 * (ng + 1);
     bint *slots = (bint *)malloc(sizeof(bint) * (size_t)nslots);
     if (!slots) { r_free(&g); vfatal_oom(); }
@@ -3417,7 +3308,6 @@ BFN Val vre_replace(Val sv, Val pv, Val rv) {
         cur = m1;
         if (m1 == m0) {
             if (m1 >= slen) break;
-            /* Advance one full UTF-8 codepoint so split UTF-8 bytes are never emitted. */
             unsigned char lead = (unsigned char)s[m1];
             bint step = (lead < 0x80) ? 1 : ((lead & 0xE0) == 0xC0 ? 2 : ((lead & 0xF0) == 0xE0 ? 3 : 4));
             if (m1 + step > slen) step = 1;
@@ -3437,4 +3327,4 @@ BFN Val vre_replace(Val sv, Val pv, Val rv) {
     free(out);
     return res;
 }
-#endif /* BRAT_CRT_RE */
+#endif

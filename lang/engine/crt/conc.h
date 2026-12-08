@@ -19,10 +19,9 @@ BFN Val vreplace(Val s, Val a, Val b) {
     const char *p = vstr_c(&s), *pat = vstr_c(&a), *rep = vstr_c(&b);
     size_t sl = vstr_len_fast(&s), pl = vstr_len_fast(&a), rl = vstr_len_fast(&b);
     if (!pl) {
-        /* Output is (gaps)*rl + sl bytes. Check bounds before allocation. */
         size_t gaps = 1;
         for (size_t i = 0; i < sl; i++) if (((unsigned char)p[i] & 0xC0) != 0x80) gaps++;
-        size_t cap = (size_t)1 << 30;   /* BRAT_MAX_STR */
+        size_t cap = (size_t)1 << 30;
         if (sl >= cap - 1 || rl > (cap - 1 - sl) / gaps) { vraise("out of memory"); return vunwind; }
         size_t olen = gaps * rl + sl;
         char *o = (char *)balloc(olen + 1);
@@ -88,7 +87,6 @@ BFN Val vindex_of(Val s, Val sub) {
     }
     return vint(cps);
 }
-/* Refuse oversized string repeats before allocation. */
 #ifndef BRAT_MAX_STR
 #define BRAT_MAX_STR ((size_t)1 << 30)
 #endif
@@ -183,7 +181,6 @@ BFN Val vparse_int(Val s) {
     while (q < end && vis_space(*q)) q++;
     Vec *a = vvec();
     if (q != end) { vec_push(a, vstr("not a number")); return vtagv("err", a); }
-    /* -2^63 is the one magnitude a negative number may have and a positive one may not. */
     if (over || acc > ((*p == '-') ? (1ULL << 63) : (1ULL << 63) - 1)) {
         vec_push(a, vstr("number out of range"));
         return vtagv("err", a);
@@ -223,8 +220,6 @@ BFN Val vjoin(Val v, Val sep) {
     out[on] = 0;
     return vstr_buf(out, on);
 }
-/* `tagof` is asked for inside loops and its answer never changes, so the name is
- * cached as an immortal string instead of a fresh allocation per call. */
 static struct { const char *name; Val v; } _vtagof_cache[512];
 static int _vtagof_n = 0;
 static bmutex_t _vtagof_mu = BMUTEX_INIT;
@@ -236,8 +231,6 @@ static int _vtagof_count(void) {
 #endif
 }
 BFN Val vtagof(Val v) {
-    /* `tagof` runs inside every worker thread, so the cache is a shared table:
-     * a slot is written whole and published last, and a miss takes the lock. */
     const char *name = v.tag == V_NIL ? "none" : (v.tag == V_TAG ? v.as.tv->tag : "plain");
     int seen = _vtagof_count();
     for (int i = 0; i < seen; i++) {
@@ -277,8 +270,6 @@ BFN bint vlong(Val v) {
     }
     vraise("not a number"); return 0;
 }
-/* `i64(x)` and `f64(x)`: the same number in the other type. A float loses its
- * fraction toward zero; a value that is not a number raises. */
 BFN Val vto_i64(Val v) {
     bint n = vlong(v);
     return verr_pending() ? vunwind : vint(n);
@@ -288,14 +279,11 @@ BFN Val vto_f64(Val v) {
     if (v.tag == V_INT) return vfloat((double)v.as.ival);
     vraise("not a number"); return vunwind;
 }
-/* `chr(n)` and `ord(s)`: a code point as a one-character string, and back. */
 BFN Val vchr(Val v) {
     if (v.tag != V_INT || v.as.ival < 0 || v.as.ival > 0x10FFFF ||
         (v.as.ival >= 0xD800 && v.as.ival <= 0xDFFF)) {
         vraise("not a code point"); return vunwind;
     }
-    /* No str holds a NUL: literals and file reads refuse it, and the string
-       functions that hand text to C stop at the first one. */
     if (v.as.ival == 0) { vraise("chr(0): a str cannot hold NUL"); return vunwind; }
     char b[4];
     return vstrn(b, vcp_put((unsigned)v.as.ival, b));
@@ -308,10 +296,6 @@ BFN Val vord(Val v) {
     }
     return vint((bint)cp);
 }
-/* A vec operation that got the wrong receiver raises and returns an empty vec:
-   the generated code keeps running until the next error check and would
-   dereference NULL there. `meth` names the method for the message, so the
-   error diagnostics stay uniform across platforms. */
 static struct { BHead h; Vec v; } _vpoison_vec_box;
 #define vpoison_vec_s (_vpoison_vec_box.v)
 BFN Vec *vvec_of_m(Val v, const char *meth) {
@@ -335,8 +319,6 @@ BFN int vis_none(Val v) {
     return v.tag == V_NIL || (v.tag == V_TAG && !strcmp(v.as.tv->tag, "none"));
 }
 
-/* Closures carry an internal ("closure", (code, env)) tag; format them as `fn`
-   rather than exposing the internal representation. */
 BFN bint vtag_closure(Val v) {
     return v.tag == V_TAG && v.as.tv && v.as.tv->tag && !strcmp(v.as.tv->tag, "closure");
 }
@@ -354,14 +336,6 @@ BFN const char *vtypename(Val v) {
     }
     return "value";
 }
-/* The payload of a tag, as a reference the caller owns.
- *
- * `x.unwrap()` reads one item out of a tag and drops the tag. Whether the tag
- * itself may go is not a question the runtime can answer: a binding and a
- * temporary look the same here, and freeing a tag a binding still names is a
- * use-after-free. So this only takes the reference; the emitter releases the
- * tag when it knows the tag was built for this expression.
- */
 BFN Val vtag_payload(Val v) {
     Vec *args = v.as.tv;
     if (!args || !args->len) return vnil();
@@ -412,7 +386,6 @@ BFN Val vptr_write_str(Val p, Val s) {
     *(const char **)p.as.ival = cs;
     return vint(0);
 }
-/* Iterative cursor formatting via `vfmt_walk_` with `BRAT_MAX_VALUE_DEPTH`. */
 BFN bint vsprint_q(Val v, char *o, bint q) {
     return vfmt_walk_(v, q, o, NULL);
 }
@@ -577,8 +550,6 @@ BFN Val vdel_at(Val v, Val i) {
     BRAT_CTR_UNLOCK_OBJ(w);
     return r;
 }
-/* Both items stay in the vector, so no reference count moves. The indices
-   follow `v[i]`: a negative one is out of range, not counted from the end. */
 BFN Val vswap(Val v, Val i, Val j) {
     Vec *w = vvec_of_m(v, "swap");
     if (verr_pending()) return vunwind;
@@ -630,7 +601,6 @@ BFN Val vsum(Val v) {
         else { BRAT_CTR_UNLOCK_OBJ(w); vraise("sum of non-numeric"); return vunwind; }
     }
     BRAT_CTR_UNLOCK_OBJ(w);
-    /* Next to a float the integers add up as floats: their 64-bit sum may have wrapped. */
     if (isf) return vfloat(dl + di);
     return vint((bint)acc);
 }
@@ -763,9 +733,6 @@ BFN_HOT Val vstr_slice(Val s, Val a, Val b) {
     const char *q = utf8_at(sc, y);
     return vstrn(p, (bint)(q - p));
 }
-/* `[+-]?(digits[.digits*] | .digits)([eE][+-]?digits)?` or `[+-]?(inf|infinity|nan)`,
-   any case. strtod alone also takes hex floats, `nan(...)` and, under another
-   locale, a decimal comma. Returns the length of the accepted prefix. */
 BFN size_t vfloat_prefix(const char *p) {
     const char *q = p;
     if (*q == '+' || *q == '-') q++;
@@ -1120,8 +1087,6 @@ BFN void vdfpush(void) {
 BFN void vdfadd(Val clo) {
     if (vdfsp <= 0) { vraise("defer outside a function"); return; }
     if (!vdfr[vdfsp - 1]) {
-        /* A defer registered inside an arena block still runs at function exit,
-         * after the arena is gone: its frame lives on the heap. */
         int saved = barena_depth;
         barena_depth = 0;
         vdfr[vdfsp - 1] = vvec();
@@ -1135,11 +1100,6 @@ BFN void vdfreset(bint base) {
         Vec *f = vdfr[--vdfsp];
         if (!f) continue;
         for (bint i = f->len - 1; i >= 0; --i) {
-            /* Run the defer even while an error is unwinding, then restore it.
-             * The first error is the one the caller hears about: a defer that
-             * fails while one is on its way out loses its own. A defer that
-             * fails with none pending starts one, and the defers registered
-             * before it still run. */
             int sp = _verr_pending, se = _verr_exc;
             const BLoc *sline = _verr_at;
             Val sv_unw = sp ? vunwind : vnil();
@@ -1160,9 +1120,6 @@ BFN void vdfreset(bint base) {
             _verr_at = sline;
             vunwind = sv_unw;
         }
-        /* The frame and its closures belong to this call: a function with a
-         * defer runs it thousands of times and never owns the vector again.
-         * Releasing the vector releases the closures it holds. */
         vdrop(vvecv(f));
     }
 }
@@ -1263,14 +1220,6 @@ BFN Val vsort_by(Val v, Val fn) {
 }
 #define VARG(a, i) ((a)->len > (i) ? (a)->items[(i)] : vnil())
 #if (BRAT_CRT_MASK & BRAT_CRT_CONC)
-/* Channels
- * A bounded queue where a value has exactly one holder at a time: send takes
- * it over, recv hands it back. That is what makes `send` a move rather than a
- * copy, and it is the reason the checker refuses to send a reference.
- *
- * Slots are process-wide like sockets. A closed slot is reused once it has
- * drained; a handle to a reused slot then reads as None instead of reaching
- * into somebody else's queue. */
 typedef struct {
     Val *buf;
     bint cap, len, head, used, closed, inited, waiters;
@@ -1353,19 +1302,13 @@ static VChan *_vch_acquire(Val h) {
 #endif
 static bint _vch_total_slots = 0;
 
-/* Asked before a wait, defined with the tasks: nonzero when the wait is over. */
 static int vtask_lost(VChan *c);
 
-/* Around a wait, defined with the pool: a worker that waits is not working.
- * A task also lists its wait, so that the failure of a task of its scope can
- * wake it. The begin call returns nonzero when such a failure is already
- * there, and the caller then ends the wait with vtask_cancelled(). */
 typedef struct VWait { VChan *c; struct BTask *t; struct VWait *next; } VWait;
 static int bpool_wait_begin(VChan *c, VWait *w);
 static void bpool_wait_end(VWait *w);
 static Val vtask_cancelled(void);
 
-/* A closed slot goes back to the table once it holds nothing and has no active callers. */
 static void _vch_put(VChan *c) {
     _vch_tab_lock();
     c->waiters--;
@@ -1460,7 +1403,7 @@ BFN Val vchan_send(Val h, Val v) {
 
 BFN Val vchan_recv(Val h) {
     VChan *c = _vch_acquire(h);
-    if (!c) return vnil();  /* closed and drained, or never a channel */
+    if (!c) return vnil();
     _vch_lk(c);
     while (c->len == 0 && !c->closed) {
         if (vtask_lost(c)) { _vch_ul(c); _vch_put(c); return vunwind; }
@@ -1485,7 +1428,7 @@ BFN Val vchan_recv(Val h) {
 
 BFN Val vchan_close(Val h) {
     VChan *c = _vch_acquire(h);
-    if (!c) return vnil();  /* closing twice is not an error */
+    if (!c) return vnil();
     _vch_lk(c);
     c->closed = 1;
     _vch_wake_all(c);
@@ -1493,7 +1436,7 @@ BFN Val vchan_close(Val h) {
     _vch_put(c);
     return vnil();
 }
-#endif /* BRAT_CRT_CONC (channels) */
+#endif
 
 static int _vcheck_meth_arity(const char *meth, bint got) {
     static const struct { const char *m; signed char lo, hi; } tab[] = {
@@ -1619,25 +1562,21 @@ typedef struct BTask BTask;
 struct BTask {
     Val clo;
     Val result;
-    Val arg;                /* single-item task argument */
-    Val *slot;              /* single-item result slot */
-    const Val *batch_items; /* `par for` contiguous chunk input slice */
-    Val *batch_slots;       /* `par for` contiguous chunk output slice */
+    Val arg;
+    Val *slot;
+    const Val *batch_items;
+    Val *batch_slots;
     bint batch_len;
     int has_arg;
     int err;
-    BTask *qnext;           /* the run queue and the finished list */
-    BTask *qprev;           /* the run queue */
-    BTask *snext;           /* the queued tasks of its scope */
-    BTask *next;            /* the scope that owns it, when there is one */
+    BTask *qnext;
+    BTask *qprev;
+    BTask *snext;
+    BTask *next;
     struct VScope *scope;
 };
 static BTask *g_done = 0;
 
-/* Lazy persistent pool. It starts with BPOOL_MAX threads at most and grows to
- * BPOOL_CAP while its workers wait for other tasks. A waiting task keeps its
- * thread, so the ceiling is how many tasks may wait at once with more queued:
- * at 128 a program with 129 tasks in `recv` and the sender behind them hung. */
 #define BPOOL_MAX 32
 #define BPOOL_CAP 4096
 #if defined(_WIN32)
@@ -1649,9 +1588,9 @@ static BTask *g_q_head = 0;
 static BTask *g_q_tail = 0;
 static bint g_q_nleft = 0;
 static bint g_parked = 0;
-static bint g_pool_waiting = 0;     /* workers that wait for another task: on a channel, in a scope join */
-static bint g_root_err = 0;         /* failed tasks of no scope that no join has taken yet */
-static VWait *g_waits = 0;          /* the channel waits of tasks, under btlock */
+static bint g_pool_waiting = 0;
+static bint g_root_err = 0;
+static VWait *g_waits = 0;
 static int g_pool_stop = 0;
 static int g_pool_started = 0;
 static int BRAT_UNUSED g_pool_atexit_reg = 0;
@@ -1659,9 +1598,9 @@ static int BRAT_UNUSED g_pool_atexit_reg = 0;
 static pid_t g_pool_pid = 0;
 #endif
 static BTLS int g_btask_self;
-static BTLS BTask *g_btask_cur;     /* the task this thread is running */
-static BTLS int g_task_cancelled;   /* the running task ended a wait with vtask_cancelled() */
-static BTLS int g_pool_thread;      /* this thread is a pool worker */
+static BTLS BTask *g_btask_cur;
+static BTLS int g_task_cancelled;
+static BTLS int g_pool_thread;
 
 #if defined(_WIN32)
 static SRWLOCK btlock = SRWLOCK_INIT;
@@ -1676,12 +1615,9 @@ static void btask_lock(void) { pthread_mutex_lock(&btlock); }
 static void btask_unlock(void) { pthread_mutex_unlock(&btlock); }
 #endif
 
-/* A scope owns the tasks started inside it and joins them at its end. Nested
- * spawns inherit the scope through BTask.scope, so a child's children are
- * joined by the same block. */
 typedef struct VScope {
     BTask *tasks;
-    BTask *q_head;          /* its tasks in the run queue, in the order of the queue */
+    BTask *q_head;
     BTask *q_tail;
     bint nleft;
     int err;
@@ -1690,10 +1626,6 @@ typedef struct VScope {
 } VScope;
 static BTLS VScope *_vscope_top;
 
-/* A task whose scope has a failed task is cancelled at its next channel wait:
- * the join raises that failure whatever the others do, and a task waiting on
- * a channel that only a failed task would have served never ends. A task of
- * no scope answers to the failures of tasks of no scope. */
 static int vtask_failed_locked(const BTask *t) {
     if (!t->scope) return g_root_err > 0;
     for (const VScope *sc = t->scope; sc; sc = sc->up) {
@@ -1708,15 +1640,8 @@ static Val vtask_cancelled(void) {
     return vunwind;
 }
 
-/* The channel the main thread last had to wait on. The task that ends last
- * wakes it there; a stale entry wakes nobody. */
 static VChan *g_ch_main = 0;
 
-/* The main thread is about to wait on `c` for a task to send or receive. Once
- * every task has ended that will not happen, and the error of a task that
- * failed would stay unseen with it: a join re-raises it, and the wait comes
- * before the join. Such a wait ends here with that error instead. Inside a
- * join the main thread runs queued tasks itself and waits as a task does. */
 static int vtask_lost(VChan *c) {
     if (!g_main_self || g_btask_self || _verr_pending) return 0;
     Val e = vnil();
@@ -1749,9 +1674,6 @@ static void vscope_attach(VScope *sc, BTask *t) {
     btask_unlock();
 }
 
-/* The run queue. A task of a scope is in the list of that scope as well, in
- * the same order: the join of a scope takes its first queued task out of the
- * middle of the queue without a walk over the tasks of every other scope. */
 static void bq_push_locked(BTask *t) {
     VScope *sc = t->scope;
     t->qnext = 0;
@@ -1766,8 +1688,6 @@ static void bq_push_locked(BTask *t) {
     sc->q_tail = t;
 }
 
-/* `t` is the head of the queue or the first queued task of its scope: no task
- * of its scope is ahead of it either way. */
 static void bq_take_locked(BTask *t) {
     VScope *sc = t->scope;
     if (t->qprev) t->qprev->qnext = t->qnext;
@@ -1783,9 +1703,6 @@ static void bq_take_locked(BTask *t) {
 }
 
 static int bpool_ncpu(void) {
-    /* BRAT_THREADS pins the pool size: CI and reproducible runs need a number
-       a machine cannot argue with, and a result that depends on core count is
-       not reproducible. 0 or unset means "as many as the machine has". */
     const char *want = getenv("BRAT_THREADS");
     if (want && *want) {
         int n = atoi(want);
@@ -1886,9 +1803,6 @@ static void bpool_wake(void) {
 #endif
 }
 
-/* Every thread of the pool waits and no thread can be added. The queued tasks
- * start when a waiting one ends; if those wait for the queue, the program
- * stands still from here on. It says so once instead of hanging in silence. */
 static void bpool_full_locked(int n) {
     static int said = 0;
     if (said) return;
@@ -1896,11 +1810,6 @@ static void bpool_full_locked(int n) {
     fprintf(stderr, "brat: %d tasks wait and the pool cannot add a thread: the queued tasks start when one of them ends\n", n);
 }
 
-/* A worker that waits on a channel waits for another task. With every worker
- * waiting that way and that task still in the queue, nothing would ever run
- * it: four tasks in `recv` and the one that sends hung on a machine with four
- * cores and ran on one with five. The pool gains a thread then, so a wait
- * costs the queue nothing. The thread stays for the rest of the run. */
 static void bpool_grow_locked(void) {
     int n = g_pool_started;
     if (!g_q_head || g_pool_stop || n <= 0 || g_pool_waiting < n) return;
@@ -2006,7 +1915,6 @@ static void btask_run(BTask *t) {
         }
         t->result = vcall_any(t->clo, &sv.vec);
         if (t->has_arg) vrc_dec(held_arg);
-        /* The task held the only reference to the closure it ran. */
         vrelease(t->clo);
         t->clo = vnil();
         if (verr_pending()) {
@@ -2019,14 +1927,13 @@ static void btask_run(BTask *t) {
         }
         if (!t->err) {
             if (t->slot) {
-                *t->slot = t->result;    /* the caller folds these; the task owns none */
+                *t->slot = t->result;
             } else {
                 vrc_dec(t->result);
             }
             t->result = vnil();
         }
     }
-    /* The failure that cancelled it is already on its way to the join. */
     if (t->err && g_task_cancelled) {
         vrc_dec(t->result);
         t->result = vnil();
@@ -2046,9 +1953,6 @@ static void btask_run(BTask *t) {
     btask_lock();
     g_q_nleft--;
     VChan *wake = g_q_nleft == 0 ? g_ch_main : NULL;
-    /* One wait per thread that runs tasks. Until the pool has grown that is
-     * BPOOL_MAX and `main`; an array for the 4096 it may grow to would be
-     * 32 KiB in the frame of every task that a join runs inside another. */
     VChan *few[BPOOL_MAX + 1];
     VChan **cancel = few;
     int ncancel = 0;
@@ -2159,8 +2063,6 @@ BFN void vjoin_all(void) {
     btask_lock();
     if (self) g_parked++;
     for (;;) {
-        /* Wait until every task but the parked join_all callers is done, running
-           queued tasks here: otherwise a nested join_all starves its children. */
         bint target = self ? g_parked : 0;
         if (g_q_head == 0 && g_q_nleft <= target) break;
         if (g_q_head) {
@@ -2204,11 +2106,6 @@ BFN void vjoin_all(void) {
     }
 }
 
-/* The join runs the queued tasks of its own scope and no others. A task of an
- * enclosing scope may wait for what this thread does after the join: run here,
- * `spawn { ch.recv() }` followed by `scope { ... }` and `ch.send(x)` waited
- * for a send that could no longer happen. The pool runs those, so a worker
- * that waits here counts as one that waits on a channel does. */
 static void _vscope_drain(VScope *sc) {
     for (;;) {
         btask_lock();
@@ -2236,17 +2133,12 @@ static void _vscope_drain(VScope *sc) {
     }
 }
 
-/* `par for`: run `clo(element)` for every element, then fold with `op` in index
- * order. The body is pure: the checker refuses anything else: so the tasks
- * commute and the only order that can be observed is the fold, which is fixed.
- * An error in any task propagates through a dedicated local scope so enclosing
- * `scope { ... }` blocks and sibling `spawn` tasks stay isolated. */
 BFN Val vparfor(Val vec, Val clo, Val unit, Val op) {
     Vec *v = vvec_of_m(vec, "par for");
     if (!v || verr_pending()) { vrc_dec(clo); vrc_dec(op); vrc_dec(unit); return vunwind; }
     bint n = v->len;
     if (n == 0) {
-        vrc_dec(clo);            /* vparfor consumes both closures */
+        vrc_dec(clo);
         vrc_dec(op);
         return unit;
     }
@@ -2338,7 +2230,7 @@ BFN Val vparfor(Val vec, Val clo, Val unit, Val op) {
         }
     }
     free(slots);
-    vrc_dec(clo);                /* vparfor consumes both closures */
+    vrc_dec(clo);
     vrc_dec(op);
     return acc;
 }
@@ -2352,9 +2244,6 @@ BFN Val vscope_begin(void) {
     return vint((bint)(intptr_t)sc);
 }
 
-/* Join every task this scope started. A queued task is run here rather than
- * waited for: a bounded pool that only blocked would deadlock a scope whose
- * children are all still in the queue. */
 BFN void vscope_end(Val h) {
     VScope *sc = (VScope *)(intptr_t)h.as.ival;
     if (!sc) return;
@@ -2413,5 +2302,5 @@ static void BRAT_UNUSED _bpool_atexit(void) {
 }
 #else
 BFN void vjoin_all(void) { _btls_pool_drain(); }
-#endif /* BRAT_CRT_CONC */
+#endif
 

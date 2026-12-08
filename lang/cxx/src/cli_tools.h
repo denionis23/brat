@@ -1,4 +1,3 @@
-// Native C++ module tooling.
 #pragma once
 
 int cmd_deps(int argc, char **argv);

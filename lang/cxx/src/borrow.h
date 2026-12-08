@@ -1,7 +1,3 @@
-// Intraprocedural ownership and borrow checker.
-//
-// Tracks per-file function parameter modes, active borrows, moves, and
-// diagnostics with optional source-line notes.
 #pragma once
 
 #include <cstdint>
@@ -15,12 +11,12 @@
 #include "ast.h"
 
 struct BorrowNote {
-    int line = 0;                      // 0 = the note has no line of its own
+    int line = 0;
     std::string msg;
 };
 
 struct BorrowDiag {
-    int line = 0;                      // 0 = no line; printed as `file: error: ...`
+    int line = 0;
     std::string msg;
     std::optional<BorrowNote> note;
 
@@ -37,17 +33,14 @@ struct ParamMode {
     Mode mode = Mode::Ref;
 };
 
-// Everything `callee_known` and `scan_calls` ask about a function.
 struct FnTable {
     std::map<std::string, std::vector<ParamMode>> sigs;
-    std::set<std::string> heads;       // legal dotted-callee heads
-    std::map<std::string, bool> umeth;  // method name -> takes `mut self`
-    std::set<std::string> owned_ret;   // `extern ... -> move`: free it or return it
-    std::map<std::string, std::vector<size_t>> borrows_ret;  // `borrows(p)` param indices
+    std::set<std::string> heads;
+    std::map<std::string, bool> umeth;
+    std::set<std::string> owned_ret;
+    std::map<std::string, std::vector<size_t>> borrows_ret;
     std::map<std::string, std::vector<size_t>> param_ret;
     std::map<std::string, std::vector<std::pair<size_t, std::string>>> field_ret;
-    // `extern` results that are scalar slots: a C function returning a number
-    // returns a value, so a `let` bound to it is a copy and not a borrow.
     std::set<std::string> scalar_ret;
     std::set<std::string> pub_consts;
     std::map<std::string, std::map<std::string, std::string>> struct_fields;
@@ -59,18 +52,13 @@ struct BorrowOut {
     std::vector<BorrowDiag> warns;
 };
 
-// The names another file exports: `pub fn` parameter modes and `pub enum`
-// variants, merged per file before the set is checked.
 FnTable pub_sigs(const std::vector<StmtP> &body,
                  const std::set<std::string> &exp_fns = {});
 
-// A call by this name is the builtin, whatever binding has the name too.
 bool is_builtin_call(const std::string &name);
 
-// Every `fn` statement in a body, at any depth, in source order.
 void nested_fns(const std::vector<StmtP> &body, std::vector<const Stmt *> &out);
 
-// `stray` is what the parser kept as literal `{...}` text for this file.
 BorrowOut borrow_check(const std::vector<StmtP> &body,
                        const std::map<std::string, std::vector<ParamMode>> &extra,
                        const std::vector<std::pair<uint32_t, std::string>> &stray,

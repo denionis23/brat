@@ -1,0 +1,25 @@
+fn parse_port(text: str) -> Result[i64, str] {
+  let port = text.parse_int()?
+  if port < 1 || port > 65535 {
+    return Err("port out of range: {port}")
+  }
+  return Ok(port)
+}
+
+fn main() -> i64 {
+  defer print("done")
+  for text in ["8080", "80x", "70000"] {
+    match parse_port(text) {
+      Ok(p) => print("{text} -> {p}"),
+      Err(e) => print("{text} -> error: {e}"),
+    }
+  }
+  print(parse_port("nope").unwrap_or(80))
+  try {
+    let v = [1, 2, 3]
+    print(v[10])
+  } catch e {
+    print("caught: {e}")
+  }
+  return 0
+}

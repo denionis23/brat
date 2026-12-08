@@ -7,4 +7,4 @@
 #include "crt/sql_proc.h"
 #include "crt/conc.h"
 
-#endif /* BRAT_RT_H */
+#endif

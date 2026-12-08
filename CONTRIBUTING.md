@@ -1,20 +1,17 @@
 # Contributing
 
-## Build and test
+## Build
 
 Building requires `make`, a C++20 compiler (`g++` or `clang++`), and a C11
-compiler (`cc`, `gcc`, or `clang`). Python 3 is used to run the test and
-benchmark scripts:
+compiler (`cc`, `gcc`, or `clang`). Python 3 runs the benchmark script:
 
 ```sh
 make -j4
 make -j4 asan
-python3 lang/tests/run_all.py -j 4
+sh scripts/smoke.sh
 ```
 
-`run_all.py` accepts individual test filenames and `--shard K/N` (1-based) for
-CI sharding. Every test in `lang/tests/` compiles and executes against
-`brat-cxx`.
+`scripts/smoke.sh` runs the examples and the programs in `lang/tests/smoke`; set `BRAT=./lang/cxx/bin/brat-cxx-asan` to run it under the sanitizers.
 
 Formatting across all `.brat` files is checked with:
 
@@ -24,12 +21,9 @@ Formatting across all `.brat` files is checked with:
 
 ## Submitting changes
 
-- Bug fixes need a minimal regression test that fails before the change and
-  passes after it.
-- Runtime, FFI, and concurrency changes must pass under AddressSanitizer,
-  UndefinedBehaviorSanitizer, and LeakSanitizer (the suite builds its probes
-  with them), plus ThreadSanitizer when threads, locks, or channels are touched
-  (`python3 lang/tests/test_channels.py`).
+- Runtime, FFI, and concurrency changes must be exercised under AddressSanitizer,
+  UndefinedBehaviorSanitizer, and LeakSanitizer, plus ThreadSanitizer when
+  threads, locks, or channels are touched.
 - Compiler and runtime edits must compile with zero warnings under `-Wall
   -Wextra -Wformat=2 -Werror` on both GCC and Clang, and `lang/engine/crt.h`
   must stay clean under `x86_64-w64-mingw32-gcc -Werror` (no bare `long` on

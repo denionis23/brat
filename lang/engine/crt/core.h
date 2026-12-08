@@ -1,7 +1,4 @@
 
-/* `fileno`, `realpath` and `strdup` are POSIX, not ISO C: a strict `-std=c11`
-   or `-std=c99` hides them unless the feature level is asked for. Ask before
-   the first include. */
 #if defined(__APPLE__) && !defined(_DARWIN_C_SOURCE)
 #define _DARWIN_C_SOURCE 1
 #endif
@@ -82,9 +79,6 @@
 #include <poll.h>
 #include <netdb.h>
 #endif
-/* Baked memory contract: `brat build --mem N` compiles BRAT_MEM_BYTES in and
- * main() applies it as RLIMIT_AS on POSIX or a JobObject memory limit on
- * Windows before anything else allocates. 0 (the default) means no budget. */
 #ifndef BRAT_MEM_BYTES
 #define BRAT_MEM_BYTES 0
 #endif
@@ -138,10 +132,6 @@ static const char *_brat_vtag_disp(const char *t);
 #define BFN
 #define BFN_HOT
 #else
-/* `crt.h` is header-only: every program compiles all ~250 runtime functions and
-   calls a handful, which is 81 `-Wunused-function` warnings per program and a
-   `-Wall` line nobody reads. The attribute is about this file, not about the
-   program, so it lives on the linkage macro. */
 #if defined(__GNUC__) || defined(__clang__)
 #define BFN static __attribute__((unused))
 #define BFN_HOT static inline __attribute__((unused))
@@ -151,10 +141,6 @@ static const char *_brat_vtag_disp(const char *t);
 #endif
 #endif
 
-
-/* A frame variable a program binds and never reads: the ownership checker
-   already reported it as `unused var`, so the C compiler repeating it is noise
-   and the only warning left in the emitted C. */
 #if defined(__GNUC__) || defined(__clang__)
 #define BRAT_UNUSED __attribute__((unused))
 #else
@@ -185,7 +171,6 @@ static inline const char *_bmemmem(const char *hay, size_t hlen, const char *ndl
     return NULL;
 }
 
-
 typedef enum { V_NIL, V_BOOL, V_INT, V_FLOAT, V_STR, V_VEC, V_STRUCT, V_TAG, V_MOVED } VTag;
 typedef struct Val Val;
 typedef struct Vec Vec;
@@ -207,20 +192,11 @@ typedef struct BMapSlot {
     int32_t pos;
 } BMapSlot;
 
-/* `imm` occupies the 4-byte padding hole after `tag` (sizeof(Val) == 16):
- * non-zero marks immortal literals and arena-allocated values so vrc_inc /
- * vrc_dec / vrelease never dereference BHead (which may live in an overflow
- * arena chunk already unmapped by varena_leave). */
 #if defined(__GNUC__) || defined(__clang__)
 #define BRAT_BF __extension__
 #else
 #define BRAT_BF
 #endif
-/* 16-byte Val with inline Small-String Optimization (SSO <= 14 bytes + NUL):
- * - byte 0: tag (4 bits), sso (1 bit), imm (3 bits; non-zero skips RC/free).
- * - bytes 1..15: when sso == 1, holds 0..14 UTF-8 bytes + '\0', with
- *   byte 15 storing (14 - len) so len == 14 ends cleanly on '\0' at byte 15.
- * - bytes 8..15: 8-byte aligned payload union `as` when sso == 0. */
 #define BRAT_SSO_MAX 14
 struct Val {
     BRAT_BF uint8_t tag : 4;
@@ -230,15 +206,8 @@ struct Val {
     union { bint b; bint ival; double fval; char *str; Vec *vec; Map *map; Vec *tv; } as;
 };
 _Static_assert(sizeof(Val) == 16, "BRAT Val must be 16 bytes");
-/* Inline 2-element Small-Buffer Optimization (`inl[2]`): `ok(x)`, `err(msg)`,
- * `some(x)`, 1..2-element vectors, and `closure(fn, env)` perform zero secondary
- * heap allocations while keeping `v->items` directly indexable everywhere. */
 struct Vec { Val *items; bint len, cap; char *tag; Val inl[2]; };
 #define BVEC_FREE_ITEMS(v_) do { if ((v_)->items && (v_)->items != (v_)->inl) free((v_)->items); } while (0)
-/* Inline 2-entry Small-Buffer Optimization (`inl_k/v/h[2]`): `{}` empty maps,
- * 1..2-entry maps and structs use inline key/value/hash storage. Closure
- * environments use dense value slots, inline for up to two captures and one
- * values allocation for larger captures. */
 struct Map {
     Val *keys; Val *vals; bint len, used, dead, cap; const char *type;
     BMapSlot *slots; uint64_t *hashes; const BShape *shape;
@@ -292,18 +261,24 @@ static BStripeLock BRAT_UNUSED _brat_stripes[64] = { BSTRIPE_16_, BSTRIPE_16_, B
 #define BRAT_LIKELY(x_) (__builtin_expect(!!(x_), 1))
 static inline int _brat_load_acq_i32(const int *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 static inline void _brat_store_rel_i32(int *p, int v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
+static inline void *_brat_load_acq_ptr(void *const *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
+static inline void _brat_store_rel_ptr(void **p, void *v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
 static inline uint64_t _brat_load_rlx_u64(const uint64_t *p) { return __atomic_load_n(p, __ATOMIC_RELAXED); }
 static inline void _brat_store_rlx_u64(uint64_t *p, uint64_t v) { __atomic_store_n(p, v, __ATOMIC_RELAXED); }
 #elif defined(_MSC_VER)
 #define BRAT_LIKELY(x_) (x_)
 static inline int _brat_load_acq_i32(const int *p) { return (int)InterlockedOr((volatile LONG *)p, 0); }
 static inline void _brat_store_rel_i32(int *p, int v) { InterlockedExchange((volatile LONG *)p, (LONG)v); }
+static inline void *_brat_load_acq_ptr(void *const *p) { return InterlockedCompareExchangePointer((void *volatile *)p, NULL, NULL); }
+static inline void _brat_store_rel_ptr(void **p, void *v) { InterlockedExchangePointer((void *volatile *)p, v); }
 static inline uint64_t _brat_load_rlx_u64(const uint64_t *p) { return (uint64_t)InterlockedOr64((volatile LONG64 *)p, 0); }
 static inline void _brat_store_rlx_u64(uint64_t *p, uint64_t v) { InterlockedExchange64((volatile LONG64 *)p, (LONG64)v); }
 #else
 #define BRAT_LIKELY(x_) (x_)
 static inline int _brat_load_acq_i32(const int *p) { return *p; }
 static inline void _brat_store_rel_i32(int *p, int v) { *p = v; }
+static inline void *_brat_load_acq_ptr(void *const *p) { return *p; }
+static inline void _brat_store_rel_ptr(void **p, void *v) { *p = v; }
 static inline uint64_t _brat_load_rlx_u64(const uint64_t *p) { return *p; }
 static inline void _brat_store_rlx_u64(uint64_t *p, uint64_t v) { *p = v; }
 #endif
@@ -329,27 +304,12 @@ BFN void vraise(const char *msg);
 BFN Val vstr_of(Val v);
 BFN void vraisef(const char *fmt, const char *arg);
 
-/* Depth budget for the recursive value walkers (print, length, compare).
-
-   `str()` and `print` are recursive over the object graph, so a program that
-   builds a deep value -- `for i in 0..200000 { v = [v] }` is 200 000 cheap
-   allocations -- walked the machine stack once per nesting level and died with
-   SIGSEGV at around 100 000 levels. Past BRAT_MAX_VALUE_DEPTH the error channel gets
-   "recursion too deep" and the walker stops, so the program exits 1 with an
-   error instead of dying. The counter is thread-local because `spawn` runs the
-   same helpers on several threads. */
 #define BRAT_MAX_VALUE_DEPTH 2000
 static BTLS bint bval_depth = 0;
-/* A traced statement stores the address of its row in a table the compiler
-   emits, so the statement costs one store whether or not the row names a file. */
 typedef struct BLoc { const char *file; bint line; } BLoc;
 static BTLS const BLoc *_btrace_cur = NULL;
 static BTLS const BLoc *_verr_at = NULL;
 BFN_HOT void btrace_at(const BLoc *at) { _btrace_cur = at; }
-/* A fn that hands back a value puts the statement of its caller back, so an
-   error raised later in that statement is reported there and not at the last
-   line the callee ran. A returned `Err` keeps the line it was returned from:
-   that is where it started on its way out. */
 BFN_HOT void btrace_ret(const BLoc *at, Val r) {
     if (r.tag == V_TAG && r.as.tv && !strcmp(r.as.tv->tag, "err")) return;
     _btrace_cur = at;
@@ -362,8 +322,6 @@ BFN int vtrace_enabled(void) {
     return (ev && ev[0] && ev[0] != '0');
 #endif
 }
-/* Only C emitted with line tracking stores a location, so only that C carries
-   the code that prints one. */
 #ifdef BRAT_TRACE_DEFAULT
 static int vtrace_same_ch(char a, char b) {
 #ifdef _WIN32
@@ -374,9 +332,6 @@ static int vtrace_same_ch(char a, char b) {
     return a == b;
 #endif
 }
-/* A file under the working directory is shown relative to it, any other by
-   its full path. The directory is read when the error is printed, so the name
-   is one the user can open from where the program stopped. */
 static const char *vtrace_shown(const char *file) {
     char cwd[4096];
 #ifdef _WIN32
@@ -408,7 +363,6 @@ BFN void vtrace_print_cur_line(void) {
     vtrace_print_at(_btrace_cur);
 }
 
-/* Declared here because `vprint` pre-checks the nesting before it writes. */
 BFN bint vsprint_len_q(Val v, bint q);
 BFN_HOT int verr_pending(void);
 BFN Val verr_take(void);
@@ -462,8 +416,6 @@ static BTLS Val vunwind;
 
 static void vfatal_oom(void);
 
-/* Check before overwriting: a failed realloc leaves the old block allocated. */
-
 BFN void *bgrow(void *p, size_t n) {
     void *q = realloc(p, n);
     if (!q) { vfatal_oom(); }
@@ -510,12 +462,6 @@ BFN_HOT int vstr_has_nul(const Val *v) {
     return memchr(vstr_c(v), 0, vstr_len_fast(v)) != NULL;
 }
 
-/* Demand-paged, non-moving intern pool for pinned short strings (<= 14 bytes).
- * Slabs are never moved or evicted so raw pointers handed to C remain valid for
- * the process lifetime; zero heap or `.bss` memory is consumed until first use.
- * Total slab storage is capped by `BRAT_PIN_BUDGET_BYTES` (default 64 MiB =
- * 4,194,304 distinct short strings), raising a catchable BRAT error on overflow
- * instead of aborting the host process. */
 #define BVPIN_SLAB_SHIFT 12u
 #define BVPIN_SLAB_SLOTS (1u << BVPIN_SLAB_SHIFT)
 #define BVPIN_EMPTY 0xFFFFFFFFu
@@ -740,18 +686,11 @@ BFN char *vstr_pin_ret(Val v) {
 static void *balloc(size_t n);
 static void vfatal_oom(void);
 static BTLS int barena_depth = 0;
-typedef struct BLitExtra { const char *src; BHead *hdr; struct BLitExtra *next; } BLitExtra;
-static struct { const char *src; BHead *hdr; } _vlit_cache[512];
-static BLitExtra *_vlit_extra = 0;
-static int _vlit_n = 0;
+typedef struct { const char *src; BHead *hdr; } BLitEnt;
+typedef struct BLitTab { size_t mask; struct BLitTab *prev; BLitEnt ent[]; } BLitTab;
+static BLitTab *_vlit_tab = 0;
+static size_t _vlit_used = 0;
 static bmutex_t _vlit_mu = BMUTEX_INIT;
-static int _vlit_count(void) {
-/* The promises an `extern fn` makes about its C callee, as attributes the C
- * compiler can act on. `pure` on a call in a loop is the difference between one
- * call and one per iteration; `nothrow` lets the call be moved across a landing
- * pad. Both are only advice, so a compiler without attributes simply ignores
- * them and the program stays correct.
- */
 #if defined(__GNUC__) || defined(__clang__)
 #define BRAT_ATTR_CONST __attribute__((const))
 #define BRAT_ATTR_PURE __attribute__((pure))
@@ -762,57 +701,58 @@ static int _vlit_count(void) {
 #define BRAT_ATTR_NOTHROW
 #endif
 
-    return _brat_load_acq_i32(&_vlit_n);
+static size_t _vlit_slot(const char *s) {
+    return (size_t)(((uint64_t)(uintptr_t)s * 11400714819323198485ULL) >> 24);
+}
+static BHead *_vlit_find(const BLitTab *t, const char *s) {
+    for (size_t i = _vlit_slot(s) & t->mask;; i = (i + 1) & t->mask) {
+        const char *k = (const char *)_brat_load_acq_ptr((void *const *)&t->ent[i].src);
+        if (!k) return 0;
+        if (k == s) return t->ent[i].hdr;
+    }
+}
+static void _vlit_put(BLitTab *t, const char *s, BHead *hdr) {
+    size_t i = _vlit_slot(s) & t->mask;
+    while (t->ent[i].src) i = (i + 1) & t->mask;
+    t->ent[i].hdr = hdr;
+    _brat_store_rel_ptr((void **)&t->ent[i].src, (void *)s);
+}
+static BLitTab *_vlit_grown(BLitTab *old) {
+    size_t cap = old ? (old->mask + 1) * 2 : 256;
+    BLitTab *t = (BLitTab *)calloc(1, sizeof(BLitTab) + cap * sizeof(BLitEnt));
+    if (!t) vfatal_oom();
+    t->mask = cap - 1;
+    t->prev = old;
+    for (size_t i = 0; old && i <= old->mask; i++)
+        if (old->ent[i].src) _vlit_put(t, old->ent[i].src, old->ent[i].hdr);
+    return t;
 }
 static Val vlit_slow(const char *s, size_t n) {
-    int seen = _vlit_count();
-    for (int i = 0; i < seen; i++) {
-        if (_vlit_cache[i].src == s) {
-            Val v; v.tag = V_STR; v.sso = 0; v.imm = 1; v.as.str = (char *)(_vlit_cache[i].hdr + 1);
-            return v;
+    BLitTab *t = (BLitTab *)_brat_load_acq_ptr((void *const *)&_vlit_tab);
+    BHead *hdr = t ? _vlit_find(t, s) : 0;
+    if (!hdr) {
+        BMUTEX_LOCK(&_vlit_mu);
+        t = _vlit_tab;
+        hdr = t ? _vlit_find(t, s) : 0;
+        if (!hdr) {
+            int saved = barena_depth;
+            barena_depth = 0;
+            char *p = (char *)balloc(n + 1);
+            barena_depth = saved;
+            memcpy(p, s, n + 1);
+            hdr = (BHead *)p - 1;
+            hdr->rc = -1;
+            hdr->len = (bint)n;
+            if (!t || (_vlit_used + 1) * 2 > t->mask + 1) {
+                t = _vlit_grown(t);
+                _brat_store_rel_ptr((void **)&_vlit_tab, t);
+            }
+            _vlit_put(t, s, hdr);
+            _vlit_used++;
         }
+        BMUTEX_UNLOCK(&_vlit_mu);
     }
-    int saved = barena_depth;
-    barena_depth = 0;
-    char *p = (char *)balloc(n + 1);
-    barena_depth = saved;
-    memcpy(p, s, n + 1);
-    BHead *hdr = (BHead *)p - 1;
-    hdr->rc = -1; /* immortal: never freed, never counted */
-    hdr->len = (bint)n;
-    BMUTEX_LOCK(&_vlit_mu);
-    for (int i = 0; i < _vlit_n; i++) {
-        if (_vlit_cache[i].src == s) {
-            char *existing = (char *)(_vlit_cache[i].hdr + 1);
-            BMUTEX_UNLOCK(&_vlit_mu);
-            free(hdr);
-            Val v; v.tag = V_STR; v.sso = 0; v.imm = 1; v.as.str = existing;
-            return v;
-        }
-    }
-    for (BLitExtra *ex = _vlit_extra; ex; ex = ex->next) {
-        if (ex->src == s) {
-            char *existing = (char *)(ex->hdr + 1);
-            BMUTEX_UNLOCK(&_vlit_mu);
-            free(hdr);
-            Val v; v.tag = V_STR; v.sso = 0; v.imm = 1; v.as.str = existing;
-            return v;
-        }
-    }
-    if (_vlit_n < 512) {
-        _vlit_cache[_vlit_n].src = s;
-        _vlit_cache[_vlit_n].hdr = hdr;
-        _brat_store_rel_i32(&_vlit_n, _vlit_n + 1);
-    } else {
-        BLitExtra *node = (BLitExtra *)malloc(sizeof(BLitExtra));
-        if (!node) vfatal_oom();
-        node->src = s;
-        node->hdr = hdr;
-        node->next = _vlit_extra;
-        _vlit_extra = node;
-    }
-    BMUTEX_UNLOCK(&_vlit_mu);
-    Val v; v.tag = V_STR; v.sso = 0; v.imm = 1; v.as.str = p;
+    Val v; v.tag = V_STR; v.sso = 0; v.imm = 1; v.as.str = (char *)(hdr + 1);
     return v;
 }
 BFN_HOT Val vlit(const char *s) {
@@ -902,24 +842,7 @@ static void vfatal_oom(void) {
     fputs("brat: out of memory\n", stderr);
     abort();
 }
-/* Arena allocation. While an arena is entered, balloc bump-allocates from its
- * chunks; barena_leave frees all chunks added since the matching barena_enter.
- * Arena objects carry BARENA_FLAG in their refcount, so the decrement in
- * vrc_dec never reaches zero and vdrop returns early: they are never freed one
- * at a time. An arena block is laid out as [size_t usable][BHead][payload]. */
 #define BARENA_FLAG ((bint)1 << 62)
-/* Containers own what they hold: every store takes a reference and releasing
- * the container hands it back, so a value dies with its last holder. An arena
- * block is freed wholesale (barena_leave), so it carries a bit and is never
- * released element by element. */
-/* The refcount is the one word two threads really do touch at the same time: a
- * value handed to `spawn` is held by the parent frame and by every task that
- * carries it, and tasks run on different OS threads. Every access to it is
- * therefore atomic, updates published acquire/release, so a thread that sees the
- * count also sees what the other thread wrote before dropping its reference.
- * Objects whose count carries a flag (arena) or is -1 (immortal) never change it,
- * but the probe still goes through the atomic, or two threads read and write the
- * same word with different tools and no tool can reason about either. */
 #if defined(__GNUC__) || defined(__clang__)
 #define BRC_LOAD(h) (_BRAT_MT() ? __atomic_load_n(&(h)->rc, __ATOMIC_ACQUIRE) : (h)->rc)
 #define BRC_ADD(h)  (_BRAT_MT() ? __atomic_add_fetch(&(h)->rc, 1, __ATOMIC_ACQ_REL) : (++(h)->rc))
@@ -943,9 +866,6 @@ typedef struct BChunk { struct BChunk *prev; size_t used, cap; BHead *allocs; } 
 typedef struct BMark { BChunk *top; size_t used; BHead *allocs; } BMark;
 _Static_assert(sizeof(BChunk) <= BARENA_HDR, "arena chunk header is too small");
 static BTLS BChunk *barena_top = 0;
-/* Reset hands chunks back instead of munmap/malloc churn: a request loop
- * allocates and drops the same few chunks thousands of times. Bounded, so a
- * one-off huge chunk is not held for the life of the process. */
 #define BARENA_POOL_CHUNKS 4
 #define BARENA_POOL_BYTES ((size_t)256 * 1024)
 static BTLS BChunk *barena_pool = 0;
@@ -954,7 +874,6 @@ static BTLS size_t barena_pool_bytes = 0;
 
 static void barena_pool_put(BChunk *c) {
 #ifdef BRAT_ASAN
-    /* Keep ASan chunks available for deferred frame drops after arena reset. */
     c->used = 0;
     c->allocs = 0;
     c->prev = barena_pool;
@@ -976,15 +895,10 @@ static void barena_pool_put(BChunk *c) {
 #endif
 }
 
-static BTLS bint barena_reuse_count = 0;
-
-BFN bint barena_reuses(void) { return barena_reuse_count; }
-
 static BChunk *barena_pool_get(size_t need) {
     BChunk **link = &barena_pool, *c;
     while (*link && (*link)->cap < need) link = &(*link)->prev;
     if (!*link) return 0;
-    barena_reuse_count++;
     c = *link;
     *link = c->prev;
     barena_pool_chunks--;
@@ -1029,9 +943,6 @@ static void *barena_alloc(size_t need) {
     BChunk *c = barena_top;
     if (!c || c->used > c->cap || need > c->cap - c->used) {
         size_t cap = need > BARENA_CHUNK ? need : BARENA_CHUNK;
-        /* Grow: if we already have a chunk, double its size for the new one,
-           so a sequence of medium allocations doesn't fragment into many
-           fixed-size chunks. */
         if (c && c->cap > 0 && c->cap <= SIZE_MAX / 2 &&
             cap < c->cap * 2) cap = c->cap * 2;
         if (cap < need) cap = need;
@@ -1094,9 +1005,6 @@ BFN void *bgrow_rc(void *p, size_t n) {
     ((BHead *)q)->cap = (bint)n;
     return (BHead *)q + 1;
 }
-/* Container arrays follow their container: an arena container takes its arrays
- * from the arena too. Arena arrays are never freed one by one, and growing one
- * copies into fresh arena space; the old space is reclaimed by barena_leave. */
 BFN size_t bmul_size(bint count, size_t elem) {
     if (count < 0) vfatal_oom();
     if (elem == 0) return 0;
@@ -1129,7 +1037,6 @@ BFN void *barr_grow(void *old, int in_arena, size_t oldb, size_t newb) {
 #define BARENA_MAX_NEST 64
 static BTLS BMark barena_stack[BARENA_MAX_NEST];
 static BTLS int barena_nest = 0;
-/* Language-level entry points used by the parser's `arena { }` desugaring. */
 BFN Val varena_enter(void) {
     if (barena_nest >= BARENA_MAX_NEST) { vraise("arena nested too deep"); return vunwind; }
     barena_stack[barena_nest++] = barena_enter();
@@ -1148,8 +1055,6 @@ BFN_HOT Val vrc_inc(Val v) {
     case V_VEC:   if (v.as.vec)  { BHead *h = (BHead *)v.as.vec - 1; if (!BIS_IMMORTAL(h)) BRC_ADD(h); }  return v;
     case V_STRUCT: if (v.as.map) { BHead *h = (BHead *)v.as.map - 1; if (!BIS_IMMORTAL(h)) BRC_ADD(h); } return v;
     case V_TAG:
-        /* A failed call evaluates to the error being carried. vrc_dec_slow
-         * ignores a release of it, so a frame that binds it takes no reference. */
         if (verr_pending() && v.as.tv == vunwind.as.tv) return v;
         if (v.as.tv) { BHead *h = (BHead *)v.as.tv - 1; if (!BIS_IMMORTAL(h)) BRC_ADD(h); }
         return v;
@@ -1178,7 +1083,7 @@ typedef struct { Val v; int post; } BVRelEnt;
             char *_es = _el.as.str; \
             if (_es) { \
                 BHead *_eh = (BHead *)_es - 1; \
-                if (!BIS_IMMORTAL(_eh) && !BIS_ARENA(_eh) && BRC_LOAD(_eh) > 0 && BRC_SUB(_eh) == 0) free(_eh); \
+                { bint _erc = BRC_LOAD(_eh); if (_erc > 0 && !(_erc & BARENA_FLAG) && BRC_SUB(_eh) == 0) free(_eh); } \
             } \
         } else if (_el.tag == V_VEC || _el.tag == V_STRUCT || _el.tag == V_TAG) { \
             BVREL_RAW_(_el, 0); \
@@ -1285,9 +1190,6 @@ __attribute__((destructor)) static void _btls_pool_dtor(void) { _btls_pool_drain
 
 static void vrc_dec_slow(Val v) {
     if (v.imm) return;
-    /* The error being carried belongs to the error channel until verr_take: a
-     * frame that drops its locals on the way out must not free the message the
-     * top level is about to print. */
     int _pend = verr_pending();
     void *_uw_head = _pend ? vhead_of(vunwind) : 0;
     if (_pend && vhead_of(v) == _uw_head) return;
@@ -1295,7 +1197,7 @@ static void vrc_dec_slow(Val v) {
         char *s = v.as.str;
         if (s) {
             BHead *h = (BHead *)s - 1;
-            if (!BIS_IMMORTAL(h) && !BIS_ARENA(h) && BRC_LOAD(h) > 0 && BRC_SUB(h) == 0) free(h);
+            { bint _rc = BRC_LOAD(h); if (_rc > 0 && !(_rc & BARENA_FLAG) && BRC_SUB(h) == 0) free(h); }
         }
         return;
     }
@@ -1445,7 +1347,7 @@ BFN Val vstr_buf(char *o, bint n) {
     if (n >= 0 && (size_t)n <= BRAT_SSO_MAX) {
         Val v = vstr_sso(o, (size_t)n);
         BHead *h = (BHead *)o - 1;
-        if (!BIS_ARENA(h) && !BIS_IMMORTAL(h)) free(h);
+        { bint _rc = BRC_LOAD(h); if (_rc >= 0 && !(_rc & BARENA_FLAG)) free(h); }
         return v;
     }
     ((BHead *)o - 1)->len = n;
@@ -1521,8 +1423,6 @@ BFN_HOT double vub_fmod(double a, double b) {
 BFN_HOT int vub_fcmp(double a, double b, int op) {
     return op == 0 ? (a < b) : op == 1 ? (a <= b) : op == 2 ? (a > b) : (a >= b);
 }
-/* Container scaffolding only: elements may be aliased or static, so dropping
-   them here would be a UAF. */
 BFN void vdrop(Val v) {
     if (v.imm) return;
     switch (v.tag) {
@@ -1575,11 +1475,6 @@ BFN void vdrop(Val v) {
         return;
     }
 }
-/* Release a binding without knowing what it holds. Strings and containers are
- * counted, so a value that reached the binding twice is only freed once; tags
- * and the rest go through vdrop, which leaves arena blocks to barena_leave.
- * vdrop alone cannot do this: it returns early for strings, whose count lives
- * with whoever aliases them. */
 BFN_HOT void vrelease(Val v) {
     if (v.imm) return;
     switch (v.tag) {
@@ -1593,17 +1488,9 @@ BFN_HOT void vrelease(Val v) {
         return;
     }
 }
-/* One element inside a container that owns its copies: same rule, named apart
- * so the recursion inside vrc_dec reads. */
 BFN void vrelease1(Val v) {
     vrelease(v);
 }
-/* A statement temporary nobody owns afterwards. Every value the runtime builds
- * carries a header -- literal strings are immortal and arena values are skipped
- * inside vrc_dec -- so this is safe for the string tag too. */
-/* A pointer that is about to be dereferenced has to be an address: 0 is a null
- * dereference, a negative value never is an address on any target we build for,
- * and C would fault on both. */
 BFN int vptr_live(Val p) {
     if (p.as.ival > 0) return 1;
     vraise(p.as.ival == 0 ? "null pointer dereference" : "pointer is negative");
@@ -1613,9 +1500,6 @@ BFN_HOT void vdrop_temp(Val v) {
     if (v.imm) return;
     if (v.tag == V_VEC || v.tag == V_TAG || v.tag == V_STRUCT || v.tag == V_STR) vrc_dec_slow(v);
 }
-/* The receiver of a method call that nobody else names. A few methods hand the
- * receiver back as their result (`push`, `sort`), so it is released only when the
- * result is a different object: releasing it would free what the result reads. */
 BFN void *vhead_of(Val v) {
     switch (v.tag) {
     case V_STR:   return (!v.sso && v.as.str) ? (void *)((BHead *)v.as.str - 1) : 0;
@@ -1626,9 +1510,6 @@ BFN void *vhead_of(Val v) {
     }
 }
 BFN void vdrop_recv(Val recv, Val result);
-/* Drop a temporary container after extracting `result` from it. Steal the
- * container's own reference only when `recv` is uniquely owned on the heap and
- * directly holds `result`; otherwise retain `result` before releasing `recv`. */
 BFN void vdrop_recv_part(Val recv, Val result) {
     void *h = vhead_of(result);
     void *rh = vhead_of(recv);
@@ -1639,7 +1520,7 @@ BFN void vdrop_recv_part(Val recv, Val result) {
     }
     if (h == rh) return;
     BHead *rb = (BHead *)rh;
-    if (rb && !BIS_IMMORTAL(rb) && !BIS_ARENA(rb) && BRC_LOAD(rb) == 1) {
+    if (rb && BRC_LOAD(rb) == 1) {
         Vec *items = 0;
         if (recv.tag == V_VEC) items = recv.as.vec;
         else if (recv.tag == V_TAG) items = recv.as.tv;
@@ -1675,16 +1556,12 @@ BFN void vdrop_recv(Val recv, Val result) {
     vrc_dec(recv);
 }
 BFN Val vmove(volatile Val *src) {
-    /* Use volatile accesses so the optimizer cannot dead-store-eliminate
-     * the V_MOVED tag invalidation after the last static read of *src. */
     Val r;
     memcpy(&r, (const void *)src, sizeof r);
     if (r.tag == V_MOVED) vraise("use of moved value");
     src->tag = V_MOVED;
     return r;
 }
-/* Element-tag checks before dispatching to unboxed vec[i64]/vec[f64] bodies;
- * dynamic callers with heterogeneous elements fall back to the boxed path. */
 BFN bint vvec_all_int(Vec *v) {
     for (bint i = 0; i < v->len; i++)
         if (v->items[i].tag != V_INT) return 0;
@@ -1837,10 +1714,6 @@ static uint64_t vkey_hash_d(Val k, int depth) {
         h ^= h >> 33; h *= 0xff51afd7ed558ccdULL; h ^= h >> 33; return h;
     case V_FLOAT: {
         double d = k.as.fval == 0.0 ? 0.0 : k.as.fval;
-        /* One NaN is one key. IEEE says NaN != NaN, so hashing the bit pattern
-           would make `m[nan] = 1` add a fresh entry on every store, and
-           `m.has(nan)` answer false a line after the store that made it. Java
-           normalises -0.0 and integral floats to the canonical key form. */
         if (d != d) { h ^= 0x7ff8deadbeefULL; h *= 1099511628211ULL; h ^= h >> 33; return h; }
         uint64_t bits;
         memcpy(&bits, &d, sizeof bits);
@@ -1963,8 +1836,6 @@ BFN void map_unshape(Map *m) {
     if (m->len > 4) map_idx_rebuild(m);
 }
 
-/* Map keys preserve scalar types and treat NaNs as one key, including inside
-   tags. Expression equality keeps IEEE semantics: `nan == nan` is false. */
 static bint vmap_key_same_d(Val a, Val b, int depth) {
     if (a.tag != b.tag) return 0;
     if (a.sso && b.sso) return memcmp(&a, &b, sizeof(Val)) == 0;
@@ -2066,7 +1937,6 @@ BFN void map_idx_put(Map *m, bint pos, uint64_t h) {
 }
 BFN Val vstruct(Map *m) { Val r; r.tag = V_STRUCT; r.sso = 0; r.imm = (m && BIS_ARENA((BHead *)m - 1)) ? 1u : 0u; r.as.map = m; return r; }
 
-
 static Val vown_copy(Val v);
 static inline int barena_val(Val v) {
     switch (v.tag) {
@@ -2118,9 +1988,6 @@ BFN bint vec_push_len(Vec *v, Val x) {
 BFN void vec_push(Vec *v, Val x) {
     (void)vec_push_len(v, x);
 }
-/* A tag's arguments outlive the block that built them when the tag is returned
- * (Ok/Err from an arena), so an arena-built argument list is moved to the heap.
- * Its items are copied shallowly; any arena values inside are the escape rules' job. */
 BFN Vec *vtag_args_heap(Vec *a) {
     if (!a) {
         int saved = barena_depth;
@@ -2142,11 +2009,6 @@ BFN Vec *vtag_args_heap(Vec *a) {
     barena_depth = saved;
     return d;
 }
-/* Intern table for tag names (Ok, Err, user enum variants): immortal.
- * Two threads can build the same tag at the same time (`spawn` runs bodies
- * concurrently), so the table has one mutex and a length published with
- * release: a reader either misses a slot or sees it whole, and never reads past
- * the end of the array. */
 typedef struct BTagExtra {
     char *ptr;
     struct BTagExtra *next;
@@ -2180,7 +2042,7 @@ static char *_vtag_intern(const char *tag) {
         }
     }
     BMUTEX_LOCK(&_vtag_mu);
-    n = _vtag_n;                       /* another thread may have added it */
+    n = _vtag_n;
     for (int i = 0; i < n; i++) {
         if (strcmp(_vtag_cache[i].src, tag) == 0) {
             char *hit = _vtag_cache[i].ptr;
@@ -2368,8 +2230,6 @@ BFN_HOT Val vclosure0(bint code) {
 BFN void vec_push_all(Vec *dst, Vec *src) {
     for (bint i = 0; i < src->len; i++) vec_push(dst, vrc_inc(src->items[i]));
 }
-/* Reject mutable containers, closures, and tags wrapping them before acquiring
-   the map stripe lock. Unhashable keys yield an `err` value rather than raising. */
 static bint vmap_key_bad_d(Val k, int depth) {
     if (k.tag == V_VEC || k.tag == V_STRUCT) return 1;
     if (k.tag == V_TAG) {
@@ -2394,7 +2254,7 @@ BFN Val vmap_bad_key_err(void) {
 BFN void map_set_v(Map *m, Val k, Val v) {
     k = barena_out(k, m);
     v = barena_out(v, m);
-    if (vmap_key_bad(k)) { vrc_dec(k); vrc_dec(v); m->bad_key = 1; return; }  /* the caller answers */
+    if (vmap_key_bad(k)) { vrc_dec(k); vrc_dec(v); m->bad_key = 1; return; }
     BRAT_CTR_LOCK_OBJ(m);
     if (!m->slots && !m->hashes && !m->shape && !m->inline_vals && m->used < m->cap) {
         for (bint i = 0; i < m->used; i++) {
@@ -2472,8 +2332,6 @@ BFN void map_set_v(Map *m, Val k, Val v) {
 }
 
 BFN void map_set(Map *m, const char *k, Val v) {
-    /* The key goes in as a value, so a map that owns its entries can release it:
-     * a C literal has no header and vrc_dec would read past it. */
     map_set_v(m, vlit(k), v);
 }
 BFN Val *map_get_v(Map *m, Val k) {
@@ -2593,8 +2451,6 @@ BFN bint map_del_v(Map *m, Val k) {
     return 1;
 }
 
-/* Defined below the read methods that answer with them; the reserved key is
-   refused by `get`, `has`, `del` and `get_or` as a value, never a raise. */
 BFN bint vmapkey_reserved(Val k);
 BFN Val vmapkey_err(void);
 static inline int _vmap_key_guard(Val k, Val *err_out) {
@@ -2622,8 +2478,6 @@ BFN_HOT Val vmap_get_ic(Val m, const char *k, BFieldIC *ic) {
 }
 BFN Val vmap_has(Val m, Val k) {
     if (m.tag != V_STRUCT) { vraise("no method has"); return vunwind; }
-    /* A key no map can hold is in none: the `err` value this used to answer
-       is true in an `if`. `k in m` says false as well. */
     if (vmap_key_bad(k)) return vbool(0);
     Val ke;
     if (!_vmap_key_guard(k, &ke)) return ke;
@@ -2690,9 +2544,6 @@ BFN Val vmap_setv(Val m, Val k, Val v) {
     return ret;
 }
 BFN bint vlong(Val v);
-/* The position an index names. A float counts when it is a whole number, so `v[2.0]` works;
-   `v[1.5]`, NaN, infinity and a bool are not positions. A whole float beyond the i64 range
-   names no element: it comes back as -1 and the caller's range check refuses it. */
 BFN int vindex_int(Val i, bint *k) {
     if (i.tag == V_INT) { *k = i.as.ival; return 1; }
     if (i.tag == V_FLOAT && isfinite(i.as.fval) && floor(i.as.fval) == i.as.fval) {
@@ -2726,7 +2577,6 @@ BFN Val vset_at(Val m, Val k, Val v) {
             return vnil();
         }
         if (vmap_key_bad(k)) {
-            /* `m[[1, 2]] = x` stored nothing and said nothing. */
             vrc_dec(k);
             vrc_dec(v);
             vraise("unhashable map key");
@@ -2751,7 +2601,6 @@ BFN Val vset_at(Val m, Val k, Val v) {
         Val old = m.as.vec->items[i];
         m.as.vec->items[i] = v;
         BRAT_CTR_UNLOCK_OBJ(m.as.vec);
-        /* Released outside the lock: `vrelease1` runs arbitrary destructors. */
         vrelease1(old);
         return v;
     }
@@ -2768,9 +2617,6 @@ static int vbase_ready;
 BFN const char *vconfine(const char *p);
 
 #if (BRAT_CRT_MASK & BRAT_CRT_LIB)
-/* Plugins: open a shared object at run time and call a symbol with a declared
- * signature. The signature is a literal at the call site, so the cast is
- * checked at compile time and no variadic thunk is involved. */
 typedef struct BPluginAbiEntry {
     const char *name;
     const char *sig;
@@ -2816,8 +2662,6 @@ static void *_blib_open_raw(const char *raw_path, char *errbuf, size_t errcap) {
     }
 #if defined(_WIN32)
     UINT prev_mode = SetErrorMode(SEM_FAILCRITICALERRORS | SEM_NOOPENFILEERRORBOX);
-    /* Confine bare DLL names to System32 so CWD/PATH DLL planting cannot hijack
-     * a plugin load; explicit paths have already passed `vconfine`. */
     DWORD flags = has_sep ? LOAD_WITH_ALTERED_SEARCH_PATH : LOAD_LIBRARY_SEARCH_SYSTEM32;
     HMODULE m = LoadLibraryExA(load_path, NULL, flags);
     DWORD werr = m ? 0 : GetLastError();
@@ -3052,10 +2896,6 @@ BFN void *vplugin_acquire_sig(Val fn, bint *owner, const char *call_sig) {
     return native;
 }
 
-BFN void *vplugin_acquire(Val fn, bint *owner) {
-    return vplugin_acquire_sig(fn, owner, 0);
-}
-
 BFN void vplugin_release(bint owner) {
     BPluginHandle **link, *handle;
     BPluginSymbol **slink, *symbol;
@@ -3088,4 +2928,4 @@ BFN void vplugin_release(bint owner) {
     BRAT_PLUGIN_UNLOCK();
     if (error[0]) vraise(error);
 }
-#endif /* BRAT_CRT_LIB */
+#endif

@@ -1,3 +1,4 @@
+#include "ascii.h"
 #include "cli_tools.h"
 #include "ffi_native.h"
 #include "json_wire.h"
@@ -41,7 +42,6 @@
 #endif
 
 namespace {
-
 constexpr size_t kMaxHeaderLine = 8 * 1024;
 constexpr size_t kMaxHeaders = 64;
 constexpr size_t kMaxBody = 16 * 1024 * 1024;
@@ -123,9 +123,7 @@ static ReadResult read_mcp_message(std::istream &in, WireMode &mode) {
         for (unsigned char c : key) {
             if (!std::isalnum(c) && c != '-' && c != '_') return {ReadKind::Invalid, {}};
         }
-        std::transform(key.begin(), key.end(), key.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
+        key = ascii_lower(key);
         size_t begin = colon + 1;
         while (begin < line.text.size() && std::isspace(static_cast<unsigned char>(line.text[begin])))
             ++begin;
@@ -303,7 +301,7 @@ static bool path_is_within(const std::filesystem::path &child, const std::filesy
 }
 
 static bool is_protected_source_ext(std::string ext) {
-    for (char &c : ext) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    ext = ascii_lower(ext);
     static const char *const kProtected[] = {
         ".brat", ".bri", ".c", ".h", ".cc", ".cpp", ".hpp", ".rs", ".py",
         ".sh", ".json", ".lock", ".toml", ".yaml", ".yml", ".md"
@@ -348,7 +346,7 @@ static ToolResult invoke_tool(std::string_view name, const json_wire::JsonTape &
     ToolResult result;
     std::string path;
     std::string error;
-    auto call = [&](std::vector<std::string> command, int timeout = kDefaultTimeoutMs,
+    auto call = [&](const std::vector<std::string> &command, int timeout = kDefaultTimeoutMs,
                     const std::string &cwd = {}) {
         return run_native(exe, command, timeout, cwd);
     };
@@ -420,7 +418,6 @@ static ToolResult invoke_tool(std::string_view name, const json_wire::JsonTape &
             if (explicit_out) {
                 auto src_dir = std::filesystem::weakly_canonical(std::filesystem::path(path).parent_path(), ec);
                 auto cwd_dir = std::filesystem::weakly_canonical(std::filesystem::current_path(ec), ec);
-                // Walk up from src_dir to nearest ancestor with brat.lock if any.
                 std::filesystem::path proj_root = src_dir;
                 for (auto cur = src_dir; !cur.empty() && cur != cur.root_path(); cur = cur.parent_path()) {
                     if (std::filesystem::is_regular_file(cur / "brat.lock", ec)) {
@@ -556,8 +553,7 @@ static bool send_body(std::string_view body, bool jsonl_mode) {
     std::cout.flush();
     return static_cast<bool>(std::cout);
 }
-
-} // namespace
+}
 
 int cmd_mcp(int argc, char **argv) {
     if (argc == 3 && (std::string_view(argv[2]) == "--help" || std::string_view(argv[2]) == "-h")) {

@@ -1,0 +1,52 @@
+fn fault(f) {
+  try {
+    f()
+  } catch e {
+    return str(e)
+  }
+  return "ok"
+}
+
+fn main() -> i64 {
+  assert(-7 / 2 == -4)
+  assert(-7 % 2 == 1)
+  assert(7 % -2 == -1)
+  assert(0xFFFFFFFFFFFFFFFF == -1)
+  assert((1 << 64) == 1)
+  assert(-9223372036854775808 / -1 == -9223372036854775808)
+  assert(1 == 1.0)
+  assert(!(1 == "1"))
+  assert(i64(-2.9) == -2)
+
+  assert(len("héllo") == 5)
+  assert("ß".upper() == "SS")
+  assert("abc".slice(-2, 10) == "bc")
+  assert("a,,b".split(",") == ["a", "", "b"])
+  assert(chr(955) == "λ")
+  assert(ord("λ") == 955)
+  assert("9223372036854775808".parse_int() == Err("number out of range"))
+  assert("x".parse_int() == Err("not a number"))
+  assert(" 12\t".parse_int() == Ok(12))
+  assert("1_0".parse_int() == Err("not a number"))
+  assert(" 1.5 ".parse_float() == Ok(1.5))
+  assert("Infinity".parse_float() == "1e999".parse_float())
+  assert(" a ".trim() == "a")
+  assert(("\u00a0a").trim() != "a")
+  assert("ﬁ".upper() == "ﬁ")
+  assert("ΑΣ".lower() == "ας")
+
+  let mut m = {}
+  m[1] = "a"
+  m[1.0] = "b"
+  m[true] = "c"
+  assert(len(m) == 3)
+  assert(m.get("zz") == None)
+
+  let v = [1, 2, 3]
+  assert(fault(fn() { return v[3] }) == "index out of range")
+  assert(fault(fn() { return v[1.5] }) == "index must be int")
+  assert(fault(fn() { return m[9] }) == "no key 9")
+  assert(fault(fn() { return 1 / 0 }) == "div by zero")
+  assert(fault(fn() { return chr(55296) }) == "not a code point")
+  return 0
+}

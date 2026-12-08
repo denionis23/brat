@@ -10,13 +10,12 @@
 #include <vector>
 
 namespace native_ffi {
-
 struct ObjectSym {
     std::string name;
     std::string raw;
     bool defined = false;
     bool exported = false;
-    std::string kind;  // "func", "object", "notype"
+    std::string kind;
     uint64_t size = 0;
 };
 
@@ -29,7 +28,7 @@ struct DwarfFnSig {
 };
 
 struct DwarfSlot {
-    std::string category = "unknown";  // "void", "scalar", "float", "struct", "array", "fn", "unknown"
+    std::string category = "unknown";
     std::optional<int64_t> byte_width;
     std::string name;
     std::shared_ptr<DwarfFnSig> fn;
@@ -62,5 +61,4 @@ bool inspect_object_bytes(std::string_view data,
                           ObjectInfo &out,
                           std::string &err);
 bool inspect_object_file(const std::string &path, ObjectInfo &out, std::string &err);
-
-}  // namespace native_ffi
+}

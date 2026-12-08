@@ -1,47 +1,51 @@
-// Shared type-annotation and builtin predicates across static-analysis passes.
 #pragma once
 
 #include <cstddef>
 #include <string>
 #include <string_view>
 
-// A bare `"` inside a `{...}` placeholder ends the literal there. The checker
-// warns where the pieces are joined with `+`; the parser stops where the next
-// piece follows with no comma.
 inline constexpr char kCutShortString[] =
     R"BRAT(string literal looks cut short: a `{...}` placeholder stops at a bare `"`, so `"{e[\"hits\"]}"` is not the placeholder it looks like (help: `"{e.hits}"`, or `let hits = e["hits"]` then `"{hits}"`; a quote inside a call is fine: `"{m.get(\"hits\")}"`))BRAT";
 
-inline std::string trim_type_ann(std::string_view raw) {
+inline bool is_plugin_call(std::string_view name) {
+    return name == "lib_open" || name == "lib_sym" || name == "lib_close" || name == "call";
+}
+
+inline constexpr std::string_view trim_sv(std::string_view raw) {
     const size_t b = raw.find_first_not_of(" \t\r\n");
     if (b == std::string_view::npos) return {};
     const size_t z = raw.find_last_not_of(" \t\r\n");
-    return std::string(raw.substr(b, z - b + 1));
+    return raw.substr(b, z - b + 1);
+}
+
+inline std::string trim_type_ann(std::string_view raw) {
+    return std::string(trim_sv(raw));
 }
 
 inline std::string unwrap_adt_ann(std::string_view raw) {
-    std::string a = trim_type_ann(raw);
-    if (a.size() > 8 && a.compare(0, 7, "Option[") == 0 && a.back() == ']')
-        return trim_type_ann(std::string_view(a).substr(7, a.size() - 8));
-    if (a.size() > 8 && a.compare(0, 7, "Result[") == 0 && a.back() == ']') {
-        const std::string_view inner = std::string_view(a).substr(7, a.size() - 8);
+    const std::string_view a = trim_sv(raw);
+    if (a.size() > 8 && a.starts_with("Option[") && a.back() == ']')
+        return std::string(trim_sv(a.substr(7, a.size() - 8)));
+    if (a.size() > 8 && a.starts_with("Result[") && a.back() == ']') {
+        const std::string_view inner = a.substr(7, a.size() - 8);
         int depth = 0;
         for (size_t i = 0; i < inner.size(); ++i) {
             if (inner[i] == '[' || inner[i] == '(') ++depth;
             else if (inner[i] == ']' || inner[i] == ')') --depth;
             else if (inner[i] == ',' && depth == 0)
-                return trim_type_ann(inner.substr(0, i));
+                return std::string(trim_sv(inner.substr(0, i)));
         }
-        return trim_type_ann(inner);
+        return std::string(trim_sv(inner));
     }
-    return a;
+    return std::string(a);
 }
 
 inline std::string container_elem_ann(std::string_view raw) {
-    std::string a = trim_type_ann(raw);
-    if (a.size() > 5 && a.compare(0, 4, "vec[") == 0 && a.back() == ']')
-        return trim_type_ann(std::string_view(a).substr(4, a.size() - 5));
-    if (a.size() > 5 && a.compare(0, 4, "map[") == 0 && a.back() == ']') {
-        const std::string_view inner = std::string_view(a).substr(4, a.size() - 5);
+    const std::string_view a = trim_sv(raw);
+    if (a.size() > 5 && a.starts_with("vec[") && a.back() == ']')
+        return std::string(trim_sv(a.substr(4, a.size() - 5)));
+    if (a.size() > 5 && a.starts_with("map[") && a.back() == ']') {
+        const std::string_view inner = a.substr(4, a.size() - 5);
         size_t comma = std::string_view::npos;
         int depth = 0;
         for (size_t i = 0; i < inner.size(); ++i) {
@@ -50,7 +54,7 @@ inline std::string container_elem_ann(std::string_view raw) {
             else if ((c == ']' || c == ')') && depth > 0) --depth;
             else if (c == ',' && depth == 0) { comma = i; break; }
         }
-        return trim_type_ann(comma == std::string_view::npos ? inner : inner.substr(comma + 1));
+        return std::string(trim_sv(comma == std::string_view::npos ? inner : inner.substr(comma + 1)));
     }
     return {};
 }
@@ -97,11 +101,12 @@ inline constexpr bool is_ptr_read_builtin(std::string_view n) {
            n == "ptr_read_ptr" || n == "ptr_read_struct";
 }
 
-// `+` and `*` also build strings and vectors, `&&` and `||` answer an operand;
-// these answer a number or a bool, or raise.
+inline constexpr bool is_cmp_op(std::string_view op) {
+    return op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=";
+}
+
 inline constexpr bool is_scalar_result_op(std::string_view op) {
-    return op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">=" ||
-           op == "-" || op == "/" || op == "%" || op == "&" || op == "|" || op == "^" ||
+    return is_cmp_op(op) || op == "-" || op == "/" || op == "%" || op == "&" || op == "|" || op == "^" ||
            op == "<<" || op == ">>";
 }
 

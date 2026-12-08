@@ -9,7 +9,6 @@
 #include "json_wire.h"
 
 namespace pkg_archive {
-
 struct ArchiveDepSpec {
     std::string expected_name;
     std::string spec;
@@ -33,6 +32,8 @@ struct ArchivePlanItem {
     std::vector<std::string> c_sources;
 };
 
+bool is_win_device(std::string_view lowercase_stem);
+bool lower_hex_sha(std::string_view value);
 bool valid_archive_name(std::string_view value);
 bool valid_archive_relpath(std::string_view rel, std::string_view pkg_name);
 
@@ -63,5 +64,4 @@ bool resolve_archive_graph(std::string_view root_spec,
                            bool lock_exists,
                            std::vector<ArchivePlanItem> &out_plan,
                            std::string &error);
-
-}  // namespace pkg_archive
+}

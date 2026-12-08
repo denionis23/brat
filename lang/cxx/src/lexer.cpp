@@ -1,11 +1,12 @@
 #include "lexer.h"
+#include "builtins.h"
 
 #include <algorithm>
 #include <cstdio>
 
 #include "parser.h"
 
-bool is_keyword(std::string_view s) {
+static bool is_keyword(std::string_view s) {
     static const std::string_view words[] = {
         "let", "mut", "fn", "if", "else", "while", "return", "true", "false",
         "or", "try", "catch", "spawn", "match", "for", "in", "import", "defer",
@@ -16,7 +17,6 @@ bool is_keyword(std::string_view s) {
 }
 
 namespace {
-
 const std::string_view TRIPLES[] = {"<<=", ">>="};
 const std::string_view PAIRS[] = {"..", "=>", "->", "==", "!=", "<=", ">=",
                                   "<<", ">>", "&&", "||", "+=", "-=", "*=",
@@ -33,17 +33,10 @@ bool is_alpha(unsigned char c) {
 }
 bool is_alnum(unsigned char c) { return is_alpha(c) || is_digit(c); }
 
-// Index of the quote that closes the literal opened at `start`.
-//
-// A `{...}` placeholder may hold quotes, so the scan tracks how deep it is
-// inside placeholders and inside their parentheses. A quote closes the literal
-// at depth 0, or at depth > 0 with no open `(`: that is what `"{"` looks like:
-// a JSON template whose braces are meant literally.
 struct StrDepth {
     int depth = 0, paren = 0;
 };
 
-// One step of that scan: true when `c` is the quote that closes the open literal.
 bool str_closes(char c, StrDepth &d) {
     if (c == '{') {
         d.depth++;
@@ -71,11 +64,9 @@ size_t str_end(std::string_view s, size_t start) {
     }
     return std::string_view::npos;
 }
-
-}  // namespace
+}
 
 namespace {
-
 bool seq_ok(std::string_view s, size_t i, size_t n, uint32_t min_cp) {
     if (i + n > s.size()) return false;
     uint32_t cp = static_cast<unsigned char>(s[i]) & (0xFFu >> (n + 1));
@@ -84,13 +75,11 @@ bool seq_ok(std::string_view s, size_t i, size_t n, uint32_t min_cp) {
         if ((c & 0xC0) != 0x80) return false;
         cp = (cp << 6) | (c & 0x3F);
     }
-    if (cp < min_cp) return false;                      // overlong form
+    if (cp < min_cp) return false;
     if (cp > 0x10FFFF) return false;
-    return !(cp >= 0xD800 && cp <= 0xDFFF);             // a lone surrogate
+    return !(cp >= 0xD800 && cp <= 0xDFFF);
 }
 
-// Diagnostic message for an unexpected byte outside strings and comments.
-// The text is valid UTF-8 by now, so a lead byte says how long the sequence is.
 std::string stray_message(std::string_view src, size_t i) {
     const unsigned char c = static_cast<unsigned char>(src[i]);
     if (c == '"') return "unterminated string literal";
@@ -103,12 +92,8 @@ std::string stray_message(std::string_view src, size_t i) {
     std::snprintf(buf, sizeof buf, "U+%04X", static_cast<unsigned>(cp));
     return std::string("unexpected character ") + buf;
 }
+}
 
-}  // namespace
-
-// Source files must be valid UTF-8. Rejecting invalid sequences before the
-// first token, with the line number of the bad byte, keeps `check`, `cc`, and
-// `run` consistent.
 bool utf8_valid(std::string_view s, uint32_t &bad_line, uint32_t start_line) {
     uint32_t line = start_line;
     for (size_t i = 0; i < s.size();) {
@@ -416,17 +401,8 @@ static void advance_indent_line(std::string_view line, bool &in_str, StrDepth &s
     }
 }
 
-static std::string trim_ws(std::string_view s) {
-    size_t b = 0, e = s.size();
-    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
-    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
-    return std::string(s.substr(b, e - b));
-}
-
 std::string format_source_canonical(std::string_view raw_src) {
     if (raw_src.empty()) return {};
-    // A `\r` is a blank outside a string and part of the string inside one, so the
-    // line ends are not rewritten up front: the trimming below drops it where it is a blank.
     std::vector<std::string> lines;
     {
         size_t pos = 0;
@@ -450,13 +426,13 @@ std::string format_source_canonical(std::string_view raw_src) {
             advance_indent_line(raw, in_str, sd, in_blk, indent_stack);
             continue;
         }
-        std::string stripped = trim_ws(raw);
+        std::string stripped = trim_type_ann(raw);
         if (stripped.empty()) {
             out.emplace_back("");
             continue;
         }
         bool blk_eq = in_blk;
-        std::string norm = trim_ws(normalize_equals_line(stripped, blk_eq));
+        std::string norm = trim_type_ann(normalize_equals_line(stripped, blk_eq));
         if (norm.empty()) {
             out.emplace_back("");
             continue;
@@ -476,7 +452,6 @@ std::string format_source_canonical(std::string_view raw_src) {
         }
         out.push_back(std::string(static_cast<size_t>(line_indent) * 2, ' ') + norm);
         advance_indent_line(norm, in_str, sd, in_blk, indent_stack);
-        // The blanks at the end of a line that stays inside a string literal belong to it.
         if (in_str) out.back() += raw.substr(raw.find_last_not_of(" \t\n\v\f\r") + 1);
     }
     while (!out.empty() && out.back().empty()) out.pop_back();

@@ -1,4 +1,3 @@
-// std.crypto: SHA-256, HMAC-SHA256, constant-time equality, and CSPRNG
 
 fn bytes_to_hex(bs) -> str {
   let digits = ["0", "1", "2", "3", "4", "5", "6", "7", "8", "9", "a", "b", "c", "d", "e", "f"]

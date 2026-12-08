@@ -1,3 +1,4 @@
+#include "ascii.h"
 #include "pkg_archive.h"
 #include "pkg_io.h"
 
@@ -27,22 +28,20 @@
 #include "parser.h"
 
 namespace pkg_archive {
-
-namespace {
-
-std::string ascii_lower(std::string_view s) {
-    std::string out(s);
-    std::transform(out.begin(), out.end(), out.begin(),
-                   [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-    return out;
-}
-
 bool is_win_device(std::string_view low) {
     if (low == "con" || low == "prn" || low == "aux" || low == "nul") return true;
     return low.size() == 4 && (low.rfind("com", 0) == 0 || low.rfind("lpt", 0) == 0) &&
            low[3] >= '1' && low[3] <= '9';
 }
 
+bool lower_hex_sha(std::string_view v) {
+    if (v.size() != 64) return false;
+    for (char c : v)
+        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    return true;
+}
+
+namespace {
 bool valid_utf8(std::string_view s) {
     size_t i = 0;
     const size_t n = s.size();
@@ -108,30 +107,6 @@ bool is_bin_archive_ext(std::string_view filename) {
     return false;
 }
 
-std::string percent_decode(std::string_view s) {
-    auto hex_v = [](char c) -> int {
-        if (c >= '0' && c <= '9') return c - '0';
-        if (c >= 'a' && c <= 'f') return c - 'a' + 10;
-        if (c >= 'A' && c <= 'F') return c - 'A' + 10;
-        return -1;
-    };
-    std::string out;
-    out.reserve(s.size());
-    for (size_t i = 0; i < s.size(); ++i) {
-        if (s[i] == '%' && i + 2 < s.size()) {
-            const int hi = hex_v(s[i + 1]);
-            const int lo = hex_v(s[i + 2]);
-            if (hi >= 0 && lo >= 0) {
-                out.push_back(static_cast<char>((hi << 4) | lo));
-                i += 2;
-                continue;
-            }
-        }
-        out.push_back(s[i]);
-    }
-    return out;
-}
-
 std::string url_path_only(std::string_view url) {
     const size_t scheme_sep = url.find("://");
     std::string_view rest = url;
@@ -148,7 +123,7 @@ std::string url_path_only(std::string_view url) {
     }
     const size_t qf = rest.find_first_of("?#");
     if (qf != std::string_view::npos) rest = rest.substr(0, qf);
-    return percent_decode(rest);
+    return pkg_io::percent_decode(rest);
 }
 
 bool valid_gh_ident(std::string_view s, bool allow_slash) {
@@ -198,13 +173,6 @@ std::string strip_version_tail(std::string_view stem) {
         if (ok && p == stem.size()) return std::string(stem.substr(0, i));
     }
     return std::string(stem);
-}
-
-bool lower_hex_sha(std::string_view v) {
-    if (v.size() != 64) return false;
-    for (char c : v)
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-    return true;
 }
 
 bool is_safe_header_filename(std::string_view name) {
@@ -675,8 +643,7 @@ bool archive_spec_info(std::string_view spec,
     is_local = ascii_lower(spec.substr(0, 5)) == "file:";
     return true;
 }
-
-}  // namespace
+}
 
 bool valid_archive_name(std::string_view value) {
     if (value.empty() || value.size() > 64 || value.front() < 'A' ||
@@ -1007,7 +974,7 @@ bool resolve_archive_graph(std::string_view root_spec,
                 }
             }
         }
-        if (resolved.size() >= 64) {
+        if (resolved.size() + stack.size() >= 64) {
             error = "archive dependency graph exceeds 64 packages";
             return false;
         }
@@ -1081,5 +1048,4 @@ bool resolve_archive_graph(std::string_view root_spec,
     for (const auto &n : order) out_plan.push_back(std::move(resolved[n]));
     return true;
 }
-
-}  // namespace pkg_archive
+}

@@ -83,8 +83,6 @@ BFN Val vquest_ret(Val v) {
     }
     return v;
 }
-/* `None?` in a function that returns Option leaves it with None, by the road
-   `Err(e)?` takes out of a function that returns Result. */
 BFN Val vquest_opt(Val v) {
     if (!_verr_pending && (v.tag == V_NIL || (v.tag == V_TAG && !strcmp(v.as.tv->tag, "none")))) {
         vunwind = vnil();
@@ -100,8 +98,6 @@ BFN Val vquest_ok(Val v) {
     return vrc_inc(v);
 }
 
-/* Wall clock, not CPU time: a log line has to be comparable with timestamps
- * printed by other processes, so seconds since the epoch, like `time.time()`. */
 BFN double vtime(void) {
 #if defined(_WIN32)
     FILETIME ft;
@@ -119,19 +115,6 @@ BFN bint vsprint_len(Val v);
 BFN bint vsprint(Val v, char *o);
 BFN bint vsprint_len_q(Val v, bint q);
 BFN bint vsprint_q(Val v, char *o, bint q);
-
-BFN_HOT Val vfield(Val v, const char *k) {
-    if (v.tag == V_STRUCT) {
-        Map *m = v.as.map;
-        BRAT_CTR_LOCK_OBJ(m);
-        Val *o = map_get(m, k);
-        if (!o) { BRAT_CTR_UNLOCK_OBJ(m); vraisef("no field %s\n", k); return vunwind; }
-        Val r = *o;
-        BRAT_CTR_UNLOCK_OBJ(m);
-        return r;
-    }
-    vraisef("no field %s\n", k); return vunwind;
-}
 
 static inline Val _vfield_ic_load(Val v, const char *k, BFieldIC *ic, int retain, int err_nl) {
     if (v.tag == V_STRUCT) {
@@ -192,17 +175,6 @@ BFN_HOT Val vstruct_slot_read(Val s, const Val *slotp) {
     BRAT_CTR_UNLOCK_OBJ(s.as.map);
     return r;
 }
-
-BFN_HOT Val vstruct_slot_val(Val s, const BShape *shp, bint slot, const char *k) {
-    if (BRAT_LIKELY(s.tag == V_STRUCT && s.as.map->shape == shp)) {
-        BRAT_CTR_LOCK_OBJ(s.as.map);
-        Val r = s.as.map->vals[slot];
-        BRAT_CTR_UNLOCK_OBJ(s.as.map);
-        return r;
-    }
-    return vfield(s, k);
-}
-
 
 BFN Val verr(const char *msg) {
     Vec *e = vvec();
@@ -320,9 +292,6 @@ BFN Val vreadfile(Val p) {
 #include <sys/time.h>
 #endif
 
-/* Socket slots are shared by all spawn threads, so the table has a lock. It is
- * never held across a blocking call: a slot is read under the lock, and the
- * call runs on the fd after the lock is released. */
 #if defined(_WIN32)
 typedef SOCKET bsock_t;
 #define BSOCK_INVALID INVALID_SOCKET
@@ -344,9 +313,9 @@ BFN void _vsk_lock(void) { BMUTEX_LOCK(&_vsk_mu); }
 BFN void _vsk_unlock(void) { BMUTEX_UNLOCK(&_vsk_mu); }
 
 #ifndef _VSK_TIMEOUT_S
-#define _VSK_TIMEOUT_S 30        /* connected sockets have a fixed lifetime */
+#define _VSK_TIMEOUT_S 30
 #endif
-#define _VRECV_MAX ((bint)1 << 20)    /* one tcp_recv returns at most 1 MiB */
+#define _VRECV_MAX ((bint)1 << 20)
 
 typedef struct {
     bsock_t fd;
@@ -373,7 +342,6 @@ BFN uint64_t _vsk_now_ms(void) {
 #endif
 }
 
-/* Callers hold the lock. */
 BFN int _vsk_ensure(void) {
     if (_vsk_ready) return 1;
 #if defined(_WIN32)
@@ -391,11 +359,6 @@ BFN int _vsk_init_net(void) {
     _vsk_unlock();
     return ok;
 }
-/* Descriptor confinement: raw OS socket descriptors/SOCKET handles never leave
- * `_vsk[]` as BRAT values. Programs see fresh, monotonically increasing IDs,
- * so a copied stale handle cannot alias the next socket in a reused table
- * slot. Descriptors are marked non-inheritable so child processes spawned by
- * `proc_run` cannot touch them. */
 BFN void _vsk_confine(bsock_t fd) {
 #if defined(_WIN32)
     SetHandleInformation((HANDLE)fd, HANDLE_FLAG_INHERIT, 0);
@@ -533,8 +496,6 @@ BFN int _vsk_slot_id(Val slot, bint *id) {
     return 1;
 }
 
-/* A write to a peer that has gone away must return EPIPE, not kill the process.
- * Linux and Windows take MSG_NOSIGNAL / have no SIGPIPE; macOS needs the socket option. */
 BFN void _vsk_nosigpipe(bsock_t fd) {
 #if defined(__APPLE__)
     int one = 1;
@@ -549,7 +510,6 @@ BFN void _vsk_nosigpipe(bsock_t fd) {
 #define _VSEND_FLAGS 0
 #endif
 
-/* Connected sockets only. The listening socket gets no timeout, or an idle server would die. */
 BFN void _vsk_timeouts(bsock_t fd) {
 #if defined(_WIN32)
     DWORD ms = _VSK_TIMEOUT_S * 1000;
@@ -681,8 +641,6 @@ BFN int _vsk_connect_timeout(bsock_t fd, const struct sockaddr *addr,
 #endif
 }
 
-/* "host:port". Returns 0 for anything malformed: a host that does not fit is
- * refused, not cut short; the port must be decimal digits giving 1..65535. */
 BFN int _vhost_port(const char *c, char *host, size_t hcap, int *port) {
     const char *colon = strrchr(c, ':');
     if (!colon || colon == c) return 0;
@@ -702,7 +660,7 @@ BFN int _vhost_port(const char *c, char *host, size_t hcap, int *port) {
     *port = (int)v;
     return 1;
 }
-#endif /* BRAT_CRT_NET | BRAT_CRT_TLS */
+#endif
 
 static const char _vsbuf_type[] = "__brat_sbuf";
 
@@ -712,8 +670,6 @@ static Map *_vsb_map(Val h) {
     return h.as.map;
 }
 BFN Val vsbuf(void) {
-    /* Refcounted heap builder: automatically released by `vrc_dec`/`vrelease`
-     * when the owning `Val` leaves scope, with no fixed process-lifetime slot table. */
     Map *m = vmap(_vsbuf_type);
     map_set_v(m, vlit("b"), vstr_sso("", 0));
     return vstruct(m);
@@ -1002,13 +958,7 @@ BFN Val vtcp_close(Val slot) {
     if (!_vsk_close_id(id)) return _verr_c("bad socket slot");
     return _vok_int(0);
 }
-#endif /* BRAT_CRT_NET */
-/* own(x): a deep copy that lives on the heap, so it survives the arena that
- * made x. Arena allocation is suspended for the copy. */
-/* `own` copies a value out of an arena. Every container it builds owns the
- * copies it holds, so releasing it releases the whole tree; the flag is what
- * separates this from an ordinary container, whose elements alias bindings
- * elsewhere and must outlive it. */
+#endif
 static Val vown_copy_d(Val v, bint depth) {
     switch (v.tag) {
     case V_STR:
@@ -1081,8 +1031,6 @@ static Val vown_copy_d(Val v, bint depth) {
 }
 static Val vown_copy(Val v) { return vown_copy_d(v, 0); }
 BFN Val vown(Val v) {
-    /* After a failed `own(v[i])` the argument is the error in flight, and a
-       copy of it is a second Err that nobody releases. */
     if (verr_pending()) return vunwind;
     int saved = barena_depth;
     barena_depth = 0;
@@ -1385,7 +1333,6 @@ BFN Val vfs_read_line(Val hv) {
             }
             if (avail > BRAT_MAX_LINE_BYTES || acc_len > BRAT_MAX_LINE_BYTES - avail) {
                 s->pos = s->len;
-                /* Drain up to the terminating newline so subsequent reads stay aligned. */
                 for (;;) {
                     size_t rn = fread(s->buf, 1, _VFSTR_BUF, s->fp);
                     if (rn == 0) break;
@@ -2277,7 +2224,6 @@ BFN Val vfs_remove_dir(Val p) {
 }
 
 #if (BRAT_CRT_MASK & BRAT_CRT_TLS)
-/* FIPS 180-4 SHA-256, CSPRNG, lazily loaded TLS and SQLite3 */
 static void _bsha256_block(uint32_t st[8], const unsigned char blk[64]) {
     static const uint32_t K[64] = {
         0x428a2f98u,0x71374491u,0xb5c0fbcfu,0xe9b5dba5u,0x3956c25bu,0x59f111f1u,0x923f82a4u,0xab1c5ed5u,
@@ -2389,9 +2335,6 @@ BFN Val vrandom_bytes(Val nv) {
     unsigned char *buf = (unsigned char *)malloc((size_t)n);
     if (!buf) vfatal_oom();
 #if defined(_WIN32)
-    /* Dynamically resolve SystemFunction036 (RtlGenRandom) from advapi32.dll so
-     * standalone syntax probes need no extra import libraries while still using
-     * the kernel CSPRNG and failing closed if unavailable. */
     typedef unsigned char (WINAPI *_BRtlGenRandomFn)(void *, DWORD);
     static _BRtlGenRandomFn _brtl_gen = NULL;
     if (!_brtl_gen) {
@@ -2528,14 +2471,53 @@ static int _bossl_init(void) {
 }
 #endif
 
-BFN Val vhttps_request_raw(Val addr, Val server_name, Val wire, Val ca_file) {
+#if !defined(_WIN32)
+static inline int _vsk_v4_class(const unsigned char *b, int guard) {
+    if (b[0] == 0 || (b[0] == 169 && b[1] == 254) || (b[0] == 255 && b[1] == 255 && b[2] == 255 && b[3] == 255))
+        return 1;
+    if (guard != 1) return 0;
+    if (b[0] == 127 || b[0] == 10 || b[0] >= 224) return 1;
+    if (b[0] == 192 && b[1] == 168) return 1;
+    if (b[0] == 172 && b[1] >= 16 && b[1] <= 31) return 1;
+    return b[0] == 100 && b[1] >= 64 && b[1] <= 127;
+}
+
+static inline int _vsk_addr_blocked(const struct sockaddr *sa, int guard) {
+    if (sa->sa_family == AF_INET)
+        return _vsk_v4_class((const unsigned char *)&((const struct sockaddr_in *)sa)->sin_addr, guard);
+    if (sa->sa_family != AF_INET6) return 1;
+    const unsigned char *b = ((const struct sockaddr_in6 *)sa)->sin6_addr.s6_addr;
+    int zero_head = 1;
+    for (int i = 0; i < 10; i++)
+        if (b[i]) zero_head = 0;
+    const int embedded_v4 = zero_head && ((b[10] == 0xff && b[11] == 0xff) || (b[10] == 0 && b[11] == 0));
+    if (embedded_v4 && b[10] == 0) {
+        if (!b[12] && !b[13] && !b[14]) {
+            if (!b[15]) return 1;
+            if (b[15] == 1) return guard == 1;
+        }
+    }
+    if (embedded_v4) return _vsk_v4_class(b + 12, guard);
+    const unsigned hx0 = ((unsigned)b[0] << 8) | b[1];
+    const unsigned hx1 = ((unsigned)b[2] << 8) | b[3];
+    if (hx0 >= 0xfe80 && hx0 <= 0xfebf) return 1;
+    if (guard != 1) return 0;
+    if ((hx0 >= 0xfc00 && hx0 <= 0xfdff) || (hx0 >= 0xfec0 && hx0 <= 0xfeff) || hx0 >= 0xff00) return 1;
+    return hx0 == 0x2002 || (hx0 == 0x64 && hx1 == 0xff9b) || (hx0 == 0x2001 && hx1 == 0);
+}
+#endif
+
+BFN Val vhttps_request_raw_to(Val addr, Val server_name, Val wire, Val ca_file, Val guard_v) {
     if (addr.tag != V_STR || server_name.tag != V_STR || wire.tag != V_STR || ca_file.tag != V_STR)
         return _verr_c("https_request_raw wants string arguments");
+    if (guard_v.tag != V_INT || guard_v.as.ival < 0 || guard_v.as.ival > 2)
+        return _verr_c("https_request_raw guard wants 0, 1 or 2");
     if (vstr_has_nul(&addr) || vstr_has_nul(&server_name) || vstr_has_nul(&ca_file))
         return _verr_c("https_request_raw embedded NUL in argument");
 #if defined(_WIN32)
     return _verr_c("https_request_raw unavailable on this target");
 #else
+    const int guard = (int)guard_v.as.ival;
     char host[256]; int port = 0;
     if (!_vhost_port(vstr_c(&addr), host, sizeof host, &port))
         return _verr_c("address wants host:port with port 1..65535");
@@ -2594,7 +2576,9 @@ BFN Val vhttps_request_raw(Val addr, Val server_name, Val wire, Val ca_file) {
         return _verr_c("DNS resolution failed");
     }
     bsock_t fd = BSOCK_INVALID;
+    int refused = 0;
     for (struct addrinfo *ai = res; ai; ai = ai->ai_next) {
+        if (guard && _vsk_addr_blocked(ai->ai_addr, guard)) { refused = 1; continue; }
         bsock_t s = socket(ai->ai_family, ai->ai_socktype, ai->ai_protocol);
         if (s == BSOCK_INVALID) continue;
         _vsk_confine(s);
@@ -2604,13 +2588,16 @@ BFN Val vhttps_request_raw(Val addr, Val server_name, Val wire, Val ca_file) {
         bsock_close(s);
     }
     freeaddrinfo(res);
-    if (fd == BSOCK_INVALID) { free(ca_pem); return _verr_c("TLS TCP connect failed"); }
+    if (fd == BSOCK_INVALID) {
+        free(ca_pem);
+        return _verr_c(refused ? "refusing connection to internal or link-local address" : "TLS TCP connect failed");
+    }
     void *ctx = _bossl.SSL_CTX_new(_bossl.TLS_client_method());
     if (!ctx) { free(ca_pem); bsock_close(fd); return _verr_c("SSL_CTX_new failed"); }
     if (_bossl.SSL_CTX_set_options)
-        _bossl.SSL_CTX_set_options(ctx, 0x80 /* SSL_OP_IGNORE_UNEXPECTED_EOF */);
+        _bossl.SSL_CTX_set_options(ctx, 0x80 );
     else
-        _bossl.SSL_CTX_ctrl(ctx, 32 /* SSL_CTRL_OPTIONS */, 0x80, NULL);
+        _bossl.SSL_CTX_ctrl(ctx, 32 , 0x80, NULL);
     if (ca_pem != NULL) {
         int loaded = 0;
         if (_bossl.SSL_CTX_get_cert_store && _bossl.BIO_new_mem_buf && _bossl.BIO_free &&
@@ -2636,7 +2623,7 @@ BFN Val vhttps_request_raw(Val addr, Val server_name, Val wire, Val ca_file) {
     } else if (_bossl.SSL_CTX_set_default_verify_paths) {
         _bossl.SSL_CTX_set_default_verify_paths(ctx);
     }
-    if (_bossl.SSL_CTX_set_verify) _bossl.SSL_CTX_set_verify(ctx, 0x01 /* SSL_VERIFY_PEER */, NULL);
+    if (_bossl.SSL_CTX_set_verify) _bossl.SSL_CTX_set_verify(ctx, 0x01 , NULL);
     void *ssl = _bossl.SSL_new(ctx);
     if (!ssl) { _bossl.SSL_CTX_free(ctx); bsock_close(fd); return _verr_c("SSL_new failed"); }
     _bossl.SSL_set_fd(ssl, fd);
@@ -2659,7 +2646,7 @@ BFN Val vhttps_request_raw(Val addr, Val server_name, Val wire, Val ca_file) {
     int is_ip = (inet_pton(AF_INET, sn, &dummy4) == 1) ||
                 (inet_pton(AF_INET6, sn, &dummy6) == 1);
     if (!is_ip && _bossl.SSL_ctrl) {
-        _bossl.SSL_ctrl(ssl, 55 /* SSL_CTRL_SET_TLSEXT_HOSTNAME */, 0, (void *)sn);
+        _bossl.SSL_ctrl(ssl, 55 , 0, (void *)sn);
     }
     int host_ok = 0;
     if (is_ip) {
@@ -2714,8 +2701,6 @@ BFN Val vhttps_request_raw(Val addr, Val server_name, Val wire, Val ca_file) {
             free(rbuf); _bossl.SSL_free(ssl); _bossl.SSL_CTX_free(ctx); bsock_close(fd);
             return _verr_c("TLS read timed out");
         }
-        /* Only clean close_notify (6) or a ragged transport EOF (5, ret 0)
-         * ends the response. Record/protocol errors must discard partial data. */
         if (ssl_err == 6 || (ssl_err == 5 && nr == 0)) break;
         free(rbuf); _bossl.SSL_free(ssl); _bossl.SSL_CTX_free(ctx); bsock_close(fd);
         return _verr_c("TLS read/write failed");
@@ -2735,4 +2720,8 @@ BFN Val vhttps_request_raw(Val addr, Val server_name, Val wire, Val ca_file) {
     return vtagv("ok", a);
 #endif
 }
-#endif /* BRAT_CRT_TLS */
+
+BFN Val vhttps_request_raw(Val addr, Val server_name, Val wire, Val ca_file) {
+    return vhttps_request_raw_to(addr, server_name, wire, ca_file, vint(0));
+}
+#endif

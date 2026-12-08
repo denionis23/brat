@@ -8,7 +8,6 @@
 #include <vector>
 
 namespace pkg_io {
-
 inline constexpr size_t kMaxPackageBytes = 16u * 1024u * 1024u;
 inline constexpr size_t kMaxTarStreamBytes = 64u * 1024u * 1024u;
 inline constexpr size_t kMaxGraphArchiveBytes = 64u * 1024u * 1024u;
@@ -17,6 +16,7 @@ inline constexpr size_t kMaxGraphFiles = 4096u;
 inline constexpr size_t kMaxIndexGraphPackages = 256u;
 
 std::string sha256_hex(std::string_view data);
+std::string percent_decode(std::string_view s);
 bool sha256_file_sized(const std::filesystem::path &path, std::string &digest,
                        uint64_t &size, std::string &error);
 
@@ -81,5 +81,4 @@ bool fetch_url(const std::string &url,
 bool write_ar_bundle(const std::string &out_path,
                      const std::vector<std::string> &obj_paths,
                      std::string &err);
-
-}  // namespace pkg_io
+}

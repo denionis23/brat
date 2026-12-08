@@ -72,19 +72,16 @@ struct BuildStage {
     }
 };
 
-
 extern FILE *g_report;
 
 bool read_file(const std::string &path, std::string &out);
 bool read_crt_bundle(const std::filesystem::path &engine_dir, std::string &out);
 std::string dir_of(const std::string &path);
 std::vector<std::string> split_lines(const std::string &src);
-std::string rstrip(const std::string &s);
 
 void emit_diag_line(const std::string &path, const std::vector<std::string> &lines,
                     const char *kind, int line, const std::string &msg);
 std::set<std::string> imported_module_heads(const SourceFile &file);
-std::set<std::string> exported_fn_names(const SourceFile &sf);
 BorrowOut check_sibling_borrows(const std::vector<SourceFile> &files, std::size_t i);
 std::vector<TypeErr> check_sibling_types(const std::vector<SourceFile> &files, std::size_t i);
 int check_programs(const std::vector<SourceFile> &progs, bool quiet = false);
@@ -94,9 +91,13 @@ std::filesystem::path self_executable_path(const char *arg0);
 std::filesystem::path locate_lang_dir(const char *arg0);
 bool executable_on_path(const std::string &name);
 
-std::string sha256_hex(const std::string &data);
-bool sha256_file(const std::filesystem::path &path, std::string &digest,
-                 uint64_t &size, std::string &error);
+inline std::string sha256_hex(std::string_view data) {
+    return pkg_io::sha256_hex(data);
+}
+inline bool sha256_file(const std::filesystem::path &path, std::string &digest,
+                        uint64_t &size, std::string &error) {
+    return pkg_io::sha256_file_sized(path, digest, size, error);
+}
 
 inline std::vector<std::string> split_compiler_cmd(std::string_view raw) {
     return pkg_io::split_compiler_cmd(raw);
@@ -108,8 +109,6 @@ int run_process(const std::vector<std::string> &args, int timeout_ms = 0,
                 bool *timed_out = nullptr);
 
 bool has_extern_decls(const std::vector<StmtP> &body);
-bool is_safe_pkg_ident(std::string_view s);
-bool is_safe_flat_filename(std::string_view s);
 bool is_safe_header_filename(std::string_view s);
 bool confined_subpath(const std::filesystem::path &base_dir,
                       std::string_view rel_str,
@@ -134,6 +133,5 @@ std::size_t ownership_errors(const std::vector<SourceFile> &files, std::size_t i
 std::size_t type_errors(const std::vector<SourceFile> &files, std::size_t i,
                         bool arena_only = false);
 void print_cli_usage(FILE *out = stderr);
-int brat_cli_main(int argc, char **argv);
 
 #endif

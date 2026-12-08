@@ -1,3 +1,5 @@
+#include "ascii.h"
+#include "builtins.h"
 #include "ffi_native.h"
 
 #include "ffi_cdecl.h"
@@ -49,7 +51,6 @@
 
 namespace native_ffi {
 namespace {
-
 namespace fs = std::filesystem;
 constexpr size_t kMaxFileBytes = 16 * 1024 * 1024;
 constexpr size_t kMaxObjInspectBytes = 512ULL * 1024ULL * 1024ULL;
@@ -115,8 +116,6 @@ static std::string norm_lf(std::string_view s) {
 
 static std::string find_bin_in_path(std::string_view bin) { return find_tool_in_path(bin); }
 
-// Collect `extern struct` / `extern union` / `extern packed struct`, `extern fn`, `pub` wrappers,
-// and literal `lib_open("...")` / `lib_sym(h, "sym", "sig")` dynamic plugin declarations.
 struct BratFfiSurface {
     std::map<std::string, std::vector<std::pair<std::string, std::string>>> structs;
     std::set<std::string> packed;
@@ -125,61 +124,6 @@ struct BratFfiSurface {
     bool has_dynamic_plugin_call = false;
     bool has_unresolvable_plugin_call = false;
 };
-
-static std::string plugin_norm_slot(std::string_view raw) {
-    std::string s;
-    for (char c : raw) if (!std::isspace(static_cast<unsigned char>(c))) s.push_back(c);
-    if (s == "ownptr" || s == "moveptr") return "own ptr";
-    if (s == "outptr") return "out ptr";
-    if (s == "&ptr" || s == "refptr") return "&ptr";
-    if (s.rfind("fn(", 0) == 0) {
-        for (;;) {
-            bool hit = false;
-            for (const char *suf : {"thread(same)", "thread(any)", "reenter(yes)", "reenter(no)"}) {
-                size_t sl = std::strlen(suf);
-                if (s.size() >= sl && s.compare(s.size() - sl, sl, suf) == 0) {
-                    s.resize(s.size() - sl);
-                    hit = true;
-                    break;
-                }
-            }
-            if (!hit) break;
-        }
-    }
-    return s;
-}
-
-static bool plugin_parse_sig(std::string_view raw_text, std::string &ret_out, std::vector<std::string> &params_out) {
-    std::string raw = trim_sv(raw_text);
-    size_t open_i = raw.find('(');
-    if (open_i == 0 || open_i == std::string::npos || raw.back() != ')') return false;
-    int depth = 0;
-    for (size_t i = open_i; i < raw.size(); ++i) {
-        if (raw[i] == '(') ++depth;
-        else if (raw[i] == ')') {
-            --depth;
-            if (depth == 0 && i != raw.size() - 1) return false;
-        }
-    }
-    if (depth != 0) return false;
-    ret_out = plugin_norm_slot(std::string_view(raw).substr(0, open_i));
-    std::string_view rest = std::string_view(raw).substr(open_i + 1, raw.size() - open_i - 2);
-    params_out.clear();
-    size_t start = 0;
-    depth = 0;
-    for (size_t i = 0; i < rest.size(); ++i) {
-        if (rest[i] == '(') ++depth;
-        else if (rest[i] == ')') --depth;
-        else if (rest[i] == ',' && depth == 0) {
-            std::string piece = plugin_norm_slot(rest.substr(start, i - start));
-            if (!piece.empty()) params_out.push_back(piece);
-            start = i + 1;
-        }
-    }
-    std::string tail = plugin_norm_slot(rest.substr(start));
-    if (!tail.empty()) params_out.push_back(tail);
-    return !ret_out.empty();
-}
 
 static void scan_plugin_stmts(const std::vector<StmtP> &stmts,
                               std::map<std::string, std::optional<std::string>> &handles,
@@ -196,17 +140,16 @@ static void scan_plugin_expr(const Expr *e,
                              BratFfiSurface &surf) {
     if (!e) return;
     if (e->k == EK::Call) {
-        if (e->a == "lib_open" || e->a == "lib_sym" || e->a == "lib_close" || e->a == "call")
-            surf.has_dynamic_plugin_call = true;
+        if (is_plugin_call(e->a)) surf.has_dynamic_plugin_call = true;
         if (e->a == "call") {
             bool resolved_call = false;
             if (e->kids.size() >= 2 &&
                 e->kids[0] && e->kids[0]->k == EK::Var && syms.count(e->kids[0]->a) &&
                 e->kids[1] && (e->kids[1]->k == EK::Str || e->kids[1]->k == EK::RStr)) {
                 const auto &[lib_opt, sname] = syms.at(e->kids[0]->a);
-                std::string ret_t;
-                std::vector<std::string> params;
-                if (plugin_parse_sig(e->kids[1]->a, ret_t, params)) {
+                if (auto sig = parse_call_sig(e->kids[1]->a, true)) {
+                    const std::string &ret_t = sig->ret;
+                    const std::vector<std::string> &params = sig->params;
                     resolved_call = true;
                     if (!explicit_names.count(sname)) {
                         std::string key = sname + ":" + ret_t;
@@ -445,9 +388,6 @@ static bool same_type_check(std::string_view btype_raw,
     return same_brat_ffi_scalar(btype, rc.kind, tm);
 }
 
-// A callback slot is stricter than a top-level parameter: the callee, not BRAT, chooses what arrives. `str` is a
-// `const char *`, `ptr` is a writable `void *` (the user_data slot), and `ptr[T]` is a writable `T *` that is
-// neither a record nor a plain `char *`. Empty result: not a pointer slot, the scalar and record rules apply.
 static std::optional<bool> callback_pointer_match(const std::string &btype,
                                                   std::string_view ctype,
                                                   const CDecl &cdecl,
@@ -800,7 +740,6 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
                             std::string(header_name) + " has `" + trim_sv(ct) + "`");
                     fn_bad = true;
                 } else if (rc.kind == "str" && base == "ptr" && (elem == "u8" || elem == "i8")) {
-                    // Nullable read-only `const char *` parameter spelled `ptr[u8]` or `ptr[i8]`.
                 } else if (base != rc.kind && !(base == "str" && rc.kind == "ptr")) {
                     rep.err("extern fn " + d.name + ": " + where + " is declared `" + bt +
                             "`, " + std::string(header_name) + " has `" + trim_sv(ct) + "`");
@@ -906,7 +845,6 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
     return rep;
 }
 
-// Convert a BRAT FFI type to its C probe spelling so `cc -fsyntax-only` checks exact pointer/struct/layout compatibility.
 static std::optional<std::string> brat_to_c_probe_type(std::string_view bt,
                                                        const CDecl &cdecl,
                                                        const std::set<std::string> &known_structs) {
@@ -1069,7 +1007,7 @@ static CompilerProbeResult compile_probe(const BratFfiSurface &surf,
         else {
             std::string clang = find_bin_in_path("clang");
             if (!clang.empty()) cc_argv = {clang, "--target=" + tm.triple};
-            else return res;  // cross-target without zig/clang: algebraic check only
+            else return res;
         }
     } else {
         for (const char *cand : {"cc", "clang", "gcc"}) {
@@ -1110,7 +1048,6 @@ static CompilerProbeResult compile_probe(const BratFfiSurface &surf,
     for (const auto &d : surf.fns) {
         if (!cdecl.fns.count(d.name)) continue;
         const auto &cfn = cdecl.fns.at(d.name);
-        // Only emit function-pointer assignment when none of the parameters are `ptr` wildcarding a typed C pointer
         bool exact_fnptr = true;
         auto r_sp = brat_to_c_probe_type(d.ret.value_or("none"), cdecl, known_structs);
         if (!r_sp || d.ret.value_or("none") == "ptr") {
@@ -1143,7 +1080,6 @@ static CompilerProbeResult compile_probe(const BratFfiSurface &surf,
             src << "static " << *r_sp << " (*__brat_probe_" << (probe_idx++) << ")(" << sig_params
                 << ") = (" << *r_sp << " (*)(" << sig_params << "))&" << d.name << ";\n";
         } else {
-            // Still verify symbol exists as an addressable function/entity in the header
             src << "static const void *__brat_sym_" << (probe_idx++) << " = (const void *)&" << d.name << ";\n";
         }
     }
@@ -1174,7 +1110,6 @@ static CompilerProbeResult compile_probe(const BratFfiSurface &surf,
     return res;
 }
 
-// Binary object (`.o`, `.so`, `.a`, `.dylib`, `.dll`) symbol and DWARF ABI verifier.
 static DwarfSlot brat_to_expected_dwarf(std::string_view bt,
                                         const std::map<std::string, RecordLayout> &b_layouts,
                                         const std::set<std::string> &b_unions,
@@ -1231,7 +1166,6 @@ static DwarfSlot brat_to_expected_dwarf(std::string_view bt,
 
 static bool dwarf_slot_matches(const DwarfSlot &want, const DwarfSlot &got, std::string &why, int depth = 0) {
     if (depth > 32 || want.category == "unknown" || got.category == "unknown") return true;
-    // Only erased `ptr` accepts an opaque or variadic C function pointer; typed `ptr[T]` and `str` do not.
     if (want.category == "pointer" && got.category == "fn" && want.name == "ptr") return true;
     if (want.category == "fn" && got.category == "fn") {
         if (want.fn && got.fn) {
@@ -1281,7 +1215,7 @@ static CheckReport verify_object_info_against_surface(const BratFfiSurface &surf
 
     for (const auto &[sname, bfields] : surf.structs) {
         auto dit = info.dwarf_structs.find(sname);
-        if (dit == info.dwarf_structs.end()) continue;  // stripped or unused struct in TU
+        if (dit == info.dwarf_structs.end()) continue;
         const auto &ds = dit->second;
         bool b_un = surf.unions.count(sname) > 0;
         if (b_un != ds.is_union) {
@@ -1334,7 +1268,6 @@ static CheckReport verify_object_info_against_surface(const BratFfiSurface &surf
     for (const auto &d : surf.fns) {
         auto sit = info.symbols.find(d.name);
         if (sit == info.symbols.end() || !sit->second.defined || !sit->second.exported) {
-            // Check for C++ Itanium/MSVC mangled symbol hint (`_Z...<len><name>...` or `?<name>@...`)
             std::string mangled_hint;
             std::string needle = std::to_string(d.name.size()) + d.name;
             for (const auto &[sym_nm, sym_v] : info.symbols) {
@@ -1359,7 +1292,7 @@ static CheckReport verify_object_info_against_surface(const BratFfiSurface &surf
         }
         auto fit = info.dwarf_fns.find(d.name);
         if (fit == info.dwarf_fns.end()) {
-            ++rep.proven;  // symbol verified; no DWARF debug info present
+            ++rep.proven;
             continue;
         }
         const auto &dfn = fit->second;
@@ -1410,10 +1343,9 @@ static CheckReport verify_object_against_surface(const BratFfiSurface &surf,
     return verify_object_info_against_surface(surf, info, obj_label, tm);
 }
 
-// Check exported symbols in `extern "<lib>"` shared libraries via dlopen/dlsym (host) or `inspect_object_file`.
 struct LibSymbolStatus {
     std::vector<std::string> libraries;
-    std::vector<std::pair<std::string, std::string>> missing;  // (lib, sym_or_reason)
+    std::vector<std::pair<std::string, std::string>> missing;
 };
 
 static LibSymbolStatus check_library_symbols(const BratFfiSurface &surf, const std::string &base_dir) {
@@ -1430,14 +1362,11 @@ static LibSymbolStatus check_library_symbols(const BratFfiSurface &surf, const s
             fs::path cand = fs::path(base_dir) / lib_raw;
             if (fs::is_regular_file(cand, ec)) resolved = cand.string();
         }
-        // Never call `dlopen`/`LoadLibrary` on a file path! Static binary symbol-table
-        // inspection verifies `.so`/`.dylib`/`.dll`/`.o`/`.a` without running `.init_array`
-        // or `DllMain` constructors from untrusted binaries.
         const bool has_path_sep = (lib_raw.find('/') != std::string::npos || lib_raw.find('\\') != std::string::npos);
         if (fs::is_regular_file(resolved, ec)) {
             auto is_static_obj = [](const std::string &p) {
                 std::string lo = p;
-                for (char &c : lo) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+                lo = ascii_lower(lo);
                 return (lo.size() >= 2 && lo.substr(lo.size() - 2) == ".o") ||
                        (lo.size() >= 2 && lo.substr(lo.size() - 2) == ".a") ||
                        (lo.size() >= 4 && lo.substr(lo.size() - 4) == ".obj") ||
@@ -1534,7 +1463,6 @@ static LibSymbolStatus check_library_symbols(const BratFfiSurface &surf, const s
     return st;
 }
 
-// Canonical `BRATFFI1` contract representation + drift comparison.
 struct ContractFn {
     std::string name;
     std::optional<std::string> lib;
@@ -1900,7 +1828,6 @@ static bool make_bratbind_json(const std::string &brat_path,
         return false;
     std::string hdr_text_sha = pkg_io::sha256_hex(hdr_text);
 
-    // Prove across all 3 ABI data models (`lp64`, `llp64`, `ilp32`) unless a single `--target` was requested
     std::vector<TargetModel> models_to_try;
     if (!target.empty()) {
         models_to_try.push_back(make_target_model(target));
@@ -2025,7 +1952,6 @@ static std::optional<bool> run_freestanding_cc_check(const BratFfiSurface &surf,
     auto b_layouts = compute_brat_struct_layout(surf.structs, surf.packed, surf.unions, tm);
     if (b_layouts.empty()) return true;
 
-    // Strip `#include <...>` so `-ffreestanding -nostdinc` works with built-in or portable fixed-width typedefs.
     std::ostringstream src;
     src << "#ifdef __INT8_TYPE__\n"
         << "typedef __INT8_TYPE__ int8_t;\ntypedef __UINT8_TYPE__ uint8_t;\n"
@@ -2071,7 +1997,6 @@ static std::optional<bool> run_freestanding_cc_check(const BratFfiSurface &surf,
     fs::remove(tmp_c, rm_ec);
     if (!ran) return std::nullopt;
     if (rc != 0) {
-        // Distinguish missing cross target / multilib support from genuine `_Static_assert` failure
         if (out_txt.find("_Static_assert") == std::string::npos && out_txt.find("static assertion") == std::string::npos)
             return std::nullopt;
         findings.push_back("  C compiler static_assert failed: " + trim_sv(out_txt));
@@ -2079,8 +2004,7 @@ static std::optional<bool> run_freestanding_cc_check(const BratFfiSurface &surf,
     }
     return true;
 }
-
-}  // namespace
+}
 
 AbiMatrixResult abi_matrix(const std::string &source_path,
                            const std::string &header_path,
@@ -2432,8 +2356,6 @@ int ffi_gate(const std::string &entry_path,
     fs::path abs_entry = fs::weakly_canonical(fs::path(entry_path));
 
     for (const auto &[mpath, msrc] : module_sources) {
-        // The text the loader parsed. A `\r` does not end a comment for the lexer, so a
-        // normalised copy can fail to parse and the module's externs would go unchecked.
         const std::vector<StmtP> mbody = parse(msrc).body;
         auto msurf = extract_surface(mbody);
         if (msurf.structs.empty() && msurf.fns.empty() && !msurf.has_dynamic_plugin_call) continue;
@@ -2501,7 +2423,6 @@ int ffi_gate(const std::string &entry_path,
     }
     CDecl cd;
     if (!parse_c_header(hdr_text, tm, true, cd, herr)) {
-        // Fallback to `--preprocess` if header uses `#if`/`#ifdef` and `cc` is available
         std::string pp_err;
         if (!preprocess_header_cc(header_path, {}, {}, target, hdr_text, pp_err) ||
             !parse_c_header(hdr_text, tm, false, cd, herr)) {
@@ -2587,7 +2508,6 @@ int cmd_ffi(int argc, char **argv) {
         if (src_file.empty()) src_file = a;
     }
 
-    // Mode 1: `brat ffi --bin <exe>` (standalone or drift check against source/header)
     if (!bin_path.empty() && src_file.empty()) {
         std::string raw_ct_json, err;
         FfiContract ct;
@@ -2616,7 +2536,6 @@ int cmd_ffi(int argc, char **argv) {
         return 0;
     }
 
-    // Mode 2: `brat ffi --emit [--emit-lib LIB] --header H`
     if (has_emit) {
         if (header.empty()) {
             std::fprintf(stderr, "ffi --emit requires --header <file.h>\n");
@@ -2643,7 +2562,6 @@ int cmd_ffi(int argc, char **argv) {
         return 2;
     }
 
-    // Mode 3: `--abi-matrix`
     if (abi_mat) {
         if (header.empty()) {
             std::fprintf(stderr, "ffi --abi-matrix requires --header <file.h>\n");
@@ -2660,7 +2578,6 @@ int cmd_ffi(int argc, char **argv) {
         return res.status;
     }
 
-    // Mode 4: `--emit-bind`
     if (has_emit_bind) {
         if (header.empty()) {
             std::fprintf(stderr, "ffi --emit-bind requires --header <file.h>\n");
@@ -2687,7 +2604,6 @@ int cmd_ffi(int argc, char **argv) {
         return 0;
     }
 
-    // Mode 5: Standard `brat ffi <file.brat> [--header H] [--object O] [--bin B] [--json]`
     std::string src_bytes, err;
     if (!read_file_bytes(src_file, src_bytes, err)) {
         std::fprintf(stderr, "ffi: %s\n", err.c_str());
@@ -2743,7 +2659,6 @@ int cmd_ffi(int argc, char **argv) {
         for (auto &ln : orep.lines) total_rep.lines.push_back(std::move(ln));
     }
 
-    // Drift check if `--bin` was also given alongside `<file.brat>`
     std::vector<std::string> drift_lines;
     if (!bin_path.empty()) {
         std::string raw_ct_j;
@@ -2765,7 +2680,6 @@ int cmd_ffi(int argc, char **argv) {
     if (!lib_st.missing.empty() && target.empty() && objects.empty()) {
         for (const auto &[lb, sym] : lib_st.missing) {
             if (sym == "<cannot open library>") {
-                // Linker-resolved bare names like `-lz` or `-lsqlite3` are notes unless path contains `/`
                 if (lb.find('/') != std::string::npos || lb.find('\\') != std::string::npos) {
                     ++total_rep.errors;
                     missing_entries.emplace_back(lb, "cannot open library `" + lb + "`");
@@ -3110,8 +3024,5 @@ int cmd_bindgen(int argc, char **argv) {
     }
     return 0;
 }
-
-}  // namespace native_ffi
-
-
+}
 

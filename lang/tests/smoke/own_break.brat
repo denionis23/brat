@@ -1,0 +1,30 @@
+fn take(move s: str) {
+  print(s)
+}
+
+fn main() -> i64 {
+  let a = "one"
+  while true {
+    take(move a)
+    break
+  }
+  let b = "two"
+  for i in 0..3 {
+    if i == 1 {
+      take(move b)
+      break
+    }
+  }
+  let c = "three"
+  let mut n = 0
+  while n < 5 {
+    n = n + 1
+    if n == 2 {
+      take(move c)
+      break
+    } else {
+      print(n)
+    }
+  }
+  return 0
+}

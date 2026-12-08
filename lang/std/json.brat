@@ -1,4 +1,3 @@
-// std.json -- RFC 8259 JSON parser, serializer, and typed accessors.
 
 pub fn parse(s: str) -> Result[dyn, str] {
   return json_parse(s)

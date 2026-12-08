@@ -622,11 +622,6 @@ fn parse_response_for_method(raw: str, req_method: str) {
   return Ok({"status": code, "version": version, "headers": headers, "body": body, "keep_alive": ka})
 }
 
-// Returns:
-//   -1: invalid/ambiguous framing
-//   -2: Transfer-Encoding: chunked
-//   -3: read until EOF (response without Content-Length or chunked)
-//   >=0: exact body byte count
 fn expected_body_mode(head: str, is_response: bool, req_method: str) -> i64 {
   let lines = head.lines()
   if len(lines) == 0 {
@@ -691,7 +686,6 @@ fn trim_body_chunks(head_prefix: str, body_chunks: vec[str], extra_bytes: i64) {
   return Ok({"raw": head_prefix + pref.join(""), "rest": unwrap(rest_r)})
 }
 
-// Incremental O(N) wire reader returning Ok({"raw": msg_str, "rest": leftover_str})
 fn recv_wire_message(conn: i64, initial_buf: str, max_bytes: i64, recv_sz: i64, is_response: bool, req_method: str) {
   let mut over_err = "HTTP request exceeds max_bytes limit"
   if is_response {
@@ -884,35 +878,78 @@ fn build_request_wire(method: str, info, headers, body: str, conn_val: str) {
   return emit_wire_message(method + " " + path + " HTTP/1.1", base, headers, true, body)
 }
 
+fn is_interim_status(code: i64) -> bool {
+  return code >= 100 && code < 200 && code != 101
+}
+
 fn send_recv_conn(conn: i64, wire: str, method: str, always_close: bool) {
   let sr = tcp_send(conn, wire)
   if is_err(sr) {
     let _c = tcp_close(conn)
     return sr
   }
-  let mr = recv_wire_message(conn, "", 16777216, 65536, true, method)
-  if is_err(mr) {
-    let _c = tcp_close(conn)
-    return mr
-  }
-  let msg = unwrap(mr)
-  let pr = parse_response_for_method(msg["raw"], method)
-  let mut need_close = always_close
-  if is_err(pr) {
-    need_close = true
-  } else {
-    let rp = unwrap(pr)
-    if !rp["keep_alive"] {
-      need_close = true
+  let mut leftover = ""
+  let mut interim = 0
+  let mut waiting = true
+  let mut need_close = true
+  let mut result = Err("too many interim HTTP responses")
+  while waiting && interim <= 16 {
+    let mr = recv_wire_message(conn, leftover, 16777216, 65536, true, method)
+    if is_err(mr) {
+      result = mr
+      waiting = false
+    } else {
+      let msg = unwrap(mr)
+      let pr = parse_response_for_method(msg["raw"], method)
+      if is_err(pr) {
+        result = pr
+        waiting = false
+      } else {
+        let rp = unwrap(pr)
+        if rp["status"] == 101 {
+          result = Err("HTTP 101 Switching Protocols is not supported")
+          waiting = false
+        } else {
+          if is_interim_status(rp["status"]) {
+            leftover = msg["rest"] + ""
+            interim = interim + 1
+          } else {
+            need_close = always_close || !rp["keep_alive"]
+            result = pr
+            waiting = false
+          }
+        }
+      }
     }
   }
   if need_close {
     let _c = tcp_close(conn)
   }
-  return pr
+  return result
 }
 
-pub fn request_tls_ca(method: str, url: str, headers, body: str, ca_file: str) -> Result[map, str] {
+fn parse_final_response(raw: str, req_method: str) {
+  let mut cur = raw + ""
+  let mut interim = 0
+  while interim <= 16 {
+    let pr = parse_response_for_method(cur, req_method)
+    if is_err(pr) {
+      return pr
+    }
+    let code = unwrap(pr)["status"]
+    if code == 101 {
+      return Err("HTTP 101 Switching Protocols is not supported")
+    }
+    if !is_interim_status(code) {
+      return pr
+    }
+    cur = split_head_body(cur)[1] + ""
+    interim = interim + 1
+  }
+  return Err("too many interim HTTP responses")
+}
+
+fn request_guarded(method: str, url: str, headers, body: str, ca_file: str, guard: i64) -> Result[map, str] {
   let ur = parse_url(url)
   if is_err(ur) {
     return ur
@@ -924,17 +961,21 @@ pub fn request_tls_ca(method: str, url: str, headers, body: str, ca_file: str) -
   }
   let wire = unwrap(wr)
   if info["scheme"] == "https" {
-    let tr = https_request_raw(info["dial"], info["host"], wire, ca_file)
+    let tr = https_request_raw(info["dial"], info["host"], wire, ca_file, guard)
     if is_err(tr) {
       return tr
     }
-    return parse_response_for_method(unwrap(tr), method)
+    return parse_final_response(unwrap(tr), method)
   }
   let cr = tcp_connect(info["dial"])
   if is_err(cr) {
     return cr
   }
   return send_recv_conn(unwrap(cr), wire, method, true)
+}
+
+pub fn request_tls_ca(method: str, url: str, headers, body: str, ca_file: str) -> Result[map, str] {
+  return request_guarded(method, url, headers, body, ca_file, 0)
 }
 
 pub fn open_keep_alive(url: str) -> Result[i64, str] {
@@ -1281,7 +1322,14 @@ pub fn get_follow(url: str, max_redirects: i64) -> Result[map, str] {
   let mut hops = 0
   while hops <= max_redirects {
     let cur_info = unwrap(parse_url(cur))
-    let rr = get(cur)
+    let mut guard = 0
+    if hops > 0 {
+      guard = 1
+      if orig_internal {
+        guard = 2
+      }
+    }
+    let rr = request_guarded("GET", cur, {}, "", "", guard)
     if is_err(rr) {
       return rr
     }
@@ -1310,11 +1358,15 @@ pub fn get_follow(url: str, max_redirects: i64) -> Result[map, str] {
         if loc.starts_with("/") {
           next_url = scheme + "://" + auth + loc
         } else {
-          let mut segs = cur_info["path"].split("?")[0].split("/")
-          if len(segs) > 0 {
-            let _dropped = segs.pop()
+          if loc.starts_with("?") {
+            next_url = scheme + "://" + auth + cur_info["path"].split("?")[0] + loc
+          } else {
+            let mut segs = cur_info["path"].split("?")[0].split("/")
+            if len(segs) > 0 {
+              let _dropped = segs.pop()
+            }
+            next_url = scheme + "://" + auth + segs.join("/") + "/" + loc
           }
-          next_url = scheme + "://" + auth + segs.join("/") + "/" + loc
         }
       }
     }

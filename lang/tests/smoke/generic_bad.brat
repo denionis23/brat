@@ -1,0 +1,11 @@
+fn first<T>(v: vec[T]) -> T {
+  return v[0]
+}
+fn same<T>(a: T, b: T) -> bool {
+  return a == b
+}
+fn main() -> i64 {
+  let s: str = first([7, 8])
+  print(same(1, "x"))
+  return 0
+}

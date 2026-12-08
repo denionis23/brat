@@ -155,18 +155,16 @@ static int _bsql_ieq(const char *a, const char *b) {
 static int _bsql_confined_auth(void *ud, int action, const char *p1,
                                const char *p2, const char *dbn, const char *trig) {
     (void)ud; (void)p2; (void)dbn; (void)trig;
-    /* 24 = SQLITE_ATTACH (also covers VACUUM INTO), 25 = SQLITE_DETACH,
-     * 31 = SQLITE_FUNCTION load_extension, 19 = SQLITE_PRAGMA. */
-    if (action == 24 || action == 25) return 1; /* SQLITE_DENY */
+    if (action == 24 || action == 25) return 1;
     if (action == 19 && p1) {
         if (_bsql_ieq(p1, "temp_store_directory") ||
             _bsql_ieq(p1, "data_store_directory") ||
             _bsql_ieq(p1, "writable_schema") ||
             _bsql_ieq(p1, "trusted_schema"))
-            return 1; /* SQLITE_DENY */
+            return 1;
     }
     if (action == 31 && p1 && _bsql_ieq(p1, "load_extension")) return 1;
-    return 0; /* SQLITE_OK */
+    return 0;
 }
 static int _bsql_tail_empty(const char *p) {
     if (!p) return 1;
@@ -255,8 +253,6 @@ BFN Val vsql_open(Val pv) {
         return verr("libsqlite3 unavailable");
     }
     void *db = NULL;
-    /* 0x00000002 = READWRITE, 0x00000004 = CREATE, 0x00008000 = NOMUTEX,
-     * 0x01000000 = NOFOLLOW (never pass SQLITE_OPEN_URI). */
     int sflags = 0x00000002 | 0x00000004 | 0x00008000 | (confined ? 0x01000000 : 0);
     int orc = _bsql.open_v2(use_path, &db, sflags, NULL);
     if (orc != 0 || !db) {
@@ -271,9 +267,9 @@ BFN Val vsql_open(Val pv) {
     }
     if (_bsql.db_config) {
         int ignored = 0;
-        _bsql.db_config(db, 1005 /* ENABLE_LOAD_EXTENSION */, 0, &ignored);
-        _bsql.db_config(db, 1010 /* DEFENSIVE */, 1, &ignored);
-        _bsql.db_config(db, 1017 /* TRUSTED_SCHEMA */, 0, &ignored);
+        _bsql.db_config(db, 1005 , 0, &ignored);
+        _bsql.db_config(db, 1010 , 1, &ignored);
+        _bsql.db_config(db, 1017 , 0, &ignored);
     }
     if (confined && _bsql.set_authorizer(db, _bsql_confined_auth, NULL) != 0) {
         Val r = verr(_bsql.errmsg(db));
@@ -454,7 +450,7 @@ BFN Val vsql_query(Val sv, Val sqlv, Val paramv) {
     size_t total_bytes = 0;
     for (;;) {
         int s = _bsql.step(stmt);
-        if (s == 100 /* SQLITE_ROW */) {
+        if (s == 100 ) {
             if (++nrows > (size_t)BRAT_MAX_SQL_ROWS)
                 return _vsql_qfail(NULL, stmt, slot, rows, "sql_query exceeded maximum row limit");
             int ncols = _bsql.column_count(stmt);
@@ -505,7 +501,7 @@ BFN Val vsql_query(Val sv, Val sqlv, Val paramv) {
                 map_set_v(row, cnlen ? vstrn(cname, (bint)cnlen) : vstr_sso("", 0), cv);
             }
             vec_push(rows, vstruct(row));
-        } else if (s == 101 /* SQLITE_DONE */) {
+        } else if (s == 101 ) {
             break;
         } else {
             return _vsql_qfail(NULL, stmt, slot, rows, _bsql.errmsg(db));
@@ -518,7 +514,7 @@ BFN Val vsql_query(Val sv, Val sqlv, Val paramv) {
     return vtagv("ok", a);
 #endif
 }
-#endif /* BRAT_CRT_SQL */
+#endif
 
 BFN Val vwritebytes(Val p, Val d) {
     if (d.tag != V_VEC) return verr("write_bytes wants string path and byte vec");
@@ -567,20 +563,21 @@ BFN Val vwritebytes(Val p, Val d) {
 }
 
 #if (BRAT_CRT_MASK & BRAT_CRT_PROC)
-BFN int _vexec_allowed(const char *cmd) {
+BFN int _vexec_on(void) {
     const char *v = getenv("BRAT_EXEC");
-    if (v) {
-        while (*v == ' ' || *v == '\t') v++;
-        size_t n = strlen(v);
-        while (n && (v[n - 1] == ' ' || v[n - 1] == '\t')) n--;
-        if ((n == 1 && v[0] == '1') ||
-            (n == 2 && tolower((unsigned char)v[0]) == 'o' && tolower((unsigned char)v[1]) == 'n') ||
-            (n == 3 && tolower((unsigned char)v[0]) == 'y' && tolower((unsigned char)v[1]) == 'e' && tolower((unsigned char)v[2]) == 's') ||
-            (n == 4 && tolower((unsigned char)v[0]) == 't' && tolower((unsigned char)v[1]) == 'r' && tolower((unsigned char)v[2]) == 'u' && tolower((unsigned char)v[3]) == 'e'))
-            return 1;
-    }
+    if (!v) return 0;
+    while (*v == ' ' || *v == '\t') v++;
+    size_t n = strlen(v);
+    while (n && (v[n - 1] == ' ' || v[n - 1] == '\t')) n--;
+    return (n == 1 && v[0] == '1') ||
+           (n == 2 && tolower((unsigned char)v[0]) == 'o' && tolower((unsigned char)v[1]) == 'n') ||
+           (n == 3 && tolower((unsigned char)v[0]) == 'y' && tolower((unsigned char)v[1]) == 'e' && tolower((unsigned char)v[2]) == 's') ||
+           (n == 4 && tolower((unsigned char)v[0]) == 't' && tolower((unsigned char)v[1]) == 'r' && tolower((unsigned char)v[2]) == 'u' && tolower((unsigned char)v[3]) == 'e');
+}
+
+BFN int _vexec_allowed(const char *cmd) {
     const char *al = getenv("BRAT_EXEC_ALLOW");
-    if (!al || !*al) return 0;
+    if (!al || !*al) return _vexec_on();
     int has_sep = (strchr(cmd, '/') != NULL || strchr(cmd, '\\') != NULL);
     size_t clen = strlen(cmd);
     const char *p = al;
@@ -660,6 +657,23 @@ static inline void _vproc_free_argv(char **cargv, char **cowned, bint n) {
 }
 #endif
 
+#if !defined(_WIN32)
+static char **_vproc_env(void) {
+    extern char **environ;
+    size_t n = 0;
+    while (environ[n]) n++;
+    char **out = (char **)calloc(n + 1, sizeof(char *));
+    if (!out) return NULL;
+    size_t m = 0;
+    for (size_t i = 0; i < n; i++) {
+        const char *eq = strchr(environ[i], '=');
+        if (eq && eq != environ[i] && _venv_visible(environ[i], (size_t)(eq - environ[i]), eq + 1))
+            out[m++] = environ[i];
+    }
+    return out;
+}
+#endif
+
 BFN Val vproc_run_to(Val cmd, Val argv, Val tmo_v) {
     if (cmd.tag != V_STR || vstr_empty(cmd)) return verr("proc_run wants non-empty command string");
     if (vstr_has_nul(&cmd)) return verr("embedded NUL in command string");
@@ -687,10 +701,6 @@ BFN Val vproc_run_to(Val cmd, Val argv, Val tmo_v) {
             return verr("proc_run wants vec[str] args");
         }
     }
-    /* Parent enforces the capability policy (`BRAT_EXEC` / `BRAT_EXEC_ALLOW`)
-     * before forking; the child then invokes `execve` directly, skipping empty
-     * or relative `PATH` entries (CWE-426) and avoiding POSIX `execvp`'s
-     * implicit `/bin/sh` fallback on `ENOEXEC`. */
     if (!_vexec_allowed(vstr_c(&cmd))) return verr("proc_run refused: set BRAT_EXEC=1 or BRAT_EXEC_ALLOW");
 #if defined(_WIN32)
     return verr("proc_run unsupported on this platform");
@@ -727,7 +737,15 @@ BFN Val vproc_run_to(Val cmd, Val argv, Val tmo_v) {
     }
     cargv[av->len + 1] = NULL;
 
+    char **cenv = _vproc_env();
+    if (!cenv) {
+        _vproc_free_argv(cargv, cowned, av->len);
+        _vproc_close3(out_p, err_p, ex_p);
+        vraise("out of memory");
+        return vunwind;
+    }
     pid_t pid = fork();
+    if (pid != 0) free(cenv);
     if (pid < 0) {
         int e = errno;
         _vproc_free_argv(cargv, cowned, av->len);
@@ -736,7 +754,6 @@ BFN Val vproc_run_to(Val cmd, Val argv, Val tmo_v) {
         return verr_os("fork");
     }
     if (pid == 0) {
-        extern char **environ;
         setpgid(0, 0);
 #if defined(SIGPIPE)
         signal(SIGPIPE, SIG_DFL);
@@ -764,7 +781,7 @@ BFN Val vproc_run_to(Val cmd, Val argv, Val tmo_v) {
         close(err_p[1]);
         const char *prog = cargv[0];
         if (strchr(prog, '/') != NULL) {
-            execve(prog, cargv, environ);
+            execve(prog, cargv, cenv);
         } else {
             const char *path_env = getenv("PATH");
             if (!path_env || !*path_env) path_env = "/usr/bin:/bin";
@@ -779,7 +796,7 @@ BFN Val vproc_run_to(Val cmd, Val argv, Val tmo_v) {
                     memcpy(full, p, dlen);
                     full[dlen] = '/';
                     memcpy(full + dlen + 1, prog, plen + 1);
-                    execve(full, cargv, environ);
+                    execve(full, cargv, cenv);
                     if (errno == EACCES || errno == EPERM || errno == ENOEXEC)
                         sticky_err = errno;
                 }
@@ -932,8 +949,7 @@ BFN Val vproc_run_to(Val cmd, Val argv, Val tmo_v) {
 BFN Val vproc_run(Val cmd, Val argv) {
     return vproc_run_to(cmd, argv, vint(0));
 }
-#endif /* BRAT_CRT_PROC */
-/* Raise `fn: strerror(errno)`. Format before raising: vraise allocates and may clobber errno. */
+#endif
 BFN void vraise_errno(const char *fn) {
     char m[256];
     snprintf(m, sizeof m, "%s: %s", fn, strerror(errno));
@@ -967,8 +983,6 @@ BFN_HOT Val vstr_of(Val v) {
     free(b);
     return r;
 }
-/* The whitespace `trim`, `split()` and the `parse_*` methods share: the six ASCII
-   characters (ASCII whitespace plus Unicode Zs / line / paragraph separators). */
 BFN_HOT int vis_space(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
 }
@@ -1019,7 +1033,6 @@ BFN bint vcp_next(const char *p, unsigned *out) {
     if (c >= 0xF0) { c &= 0x07; n = 4; }
     else if (c >= 0xE0) { c &= 0x0F; n = 3; }
     else if (c >= 0xC0) { c &= 0x1F; n = 2; }
-    /* p[n-1] may be past the NUL when the sequence is truncated. */
     bint have = 1;
     while (have < n && p[have]) have++;
     n = have;
@@ -1027,7 +1040,6 @@ BFN bint vcp_next(const char *p, unsigned *out) {
     *out = c;
     return n;
 }
-
 
 BFN bint vcp_put(unsigned cp, char *out) {
     if (cp > 0x10FFFFu || (cp >= 0xD800u && cp <= 0xDFFFu)) cp = 0xFFFDu;
@@ -1050,11 +1062,6 @@ BFN bint vcp_put(unsigned cp, char *out) {
     return 4;
 }
 
-
-/* Simple case mapping, generated from Python's unicodedata (lang/tests/test_case_map.py
-   checks every code point). A run {start, count, stride, delta} maps start + k*stride
-   (k < count) to itself + delta. Runs may interleave, so lookup scans; ASCII is
-   handled before the scan. Multi-character mappings (SS, i-dot) live in vcase. */
 #if (BRAT_CRT_MASK & BRAT_CRT_CASE)
 typedef struct { unsigned start, count, stride; int delta; } CaseRun;
 
@@ -1516,8 +1523,6 @@ BFN Val vcase(Val s, int up) {
     if (s.tag != V_STR) { vraise(up ? "no method upper" : "no method lower"); return vunwind; }
     const char *sc = vstr_c(&s);
     size_t len = strlen(sc) + 8;
-    /* balloc, not malloc: the result is a BRAT string, and a BRAT string is
-     * dropped by its holder. A raw buffer has no count to decrement. */
     char *o = (char *)balloc(len);
     if (!o) vfatal_oom();
     bint on = 0;
@@ -1527,7 +1532,6 @@ BFN Val vcase(Val s, int up) {
         bint n = vcp_next(p, &cp);
         const char *rest = p + n;
         if (up && cp == 0xDF) {
-
             if (on + 4 >= (bint)len) { len = len * 2 + 8; o = (char *)bgrow_rc(o, len); }
             o[on++] = 'S'; o[on++] = 'S';
             p += n;
@@ -1535,7 +1539,6 @@ BFN Val vcase(Val s, int up) {
             continue;
         }
         if (!up && cp == 0x130) {
-            /* U+0130 lowercases to two code points: i + combining dot above (U+0307). */
             if (on + 4 >= (bint)len) { len = len * 2 + 8; o = (char *)bgrow_rc(o, len); }
             o[on++] = 'i'; o[on++] = (char)0xCC; o[on++] = (char)0x87;
             p += n;
@@ -1558,7 +1561,7 @@ BFN Val vcase(Val s, int up) {
     o[on] = 0;
     return vstr_buf(o, on);
 }
-#endif /* BRAT_CRT_CASE */
+#endif
 
 #if (BRAT_CRT_MASK & BRAT_CRT_JSON)
 typedef struct {
@@ -2148,4 +2151,4 @@ BFN Val vjson_stringify(Val v, Val indent_v) {
     free(o.buf);
     return res;
 }
-#endif /* BRAT_CRT_JSON */
+#endif

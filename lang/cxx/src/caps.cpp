@@ -11,20 +11,13 @@
 #include <vector>
 
 namespace {
-
 using View = StmtView;
 constexpr View (*view)(const std::vector<StmtP> &) = &stmt_view;
 constexpr View (*else_of)(const Stmt &) = &stmt_else_of;
 
-// True when control cannot fall out of the body at the bottom: the same rule as
-// `always_exits` in the ownership pass. A branch that returns does not join into
-// the state after the `if`, because on that path there is no after -- and joining
-// it made free-on-the-error-branch-then-return look like a second free.
 bool exits(const View &body) {
     if (body.empty()) return false;
     const Stmt &last = *body.back();
-    // Only `return` leaves the function: a `break`/`continue` path still ends
-    // up after the loop, where the place is moved.
     if (last.k == SK::Return) return true;
     if (last.k == SK::If) {
         if (!last.els) return false;
@@ -36,6 +29,15 @@ bool exits(const View &body) {
     return false;
 }
 
+bool diverts(const View &body) {
+    if (body.empty()) return false;
+    const Stmt &last = *body.back();
+    if (last.k == SK::Return || last.k == SK::Break) return true;
+    if (last.k == SK::If) return last.els && diverts(view(last.body)) && diverts(else_of(last));
+    if (last.k == SK::Try) return diverts(view(last.body)) && diverts(view(last.body2));
+    return false;
+}
+
 std::vector<Mode> modes_of(const FnDecl &f) {
     std::vector<Mode> m;
     m.reserve(f.params.size());
@@ -43,9 +45,6 @@ std::vector<Mode> modes_of(const FnDecl &f) {
     return m;
 }
 
-// The lattice. Every value is a summary of what the place still allows, so two
-// paths meeting at a join keep the weaker one: a branch that only reads cannot
-// talk a place out of a write that happens on the other branch.
 enum Cap { kNone = 0, kRead = 1, kMoved = 2, kWrite = 3, kTop = 4 };
 
 int join(int a, int b) {
@@ -64,15 +63,12 @@ std::string moved_hint(const std::string &verb, const std::string &p,
     return "use of " + verb + " `" + p + "` (hint: " + advice + ")";
 }
 
-// What the advice says depends on how the value left: a move, a channel send
-// that handed it to the receiver.
 std::string advice_of(const std::string &verb) {
     if (verb == "sent")
         return "a channel send hands the value to the receiver; send a copy if you need it back";
     return "the value was moved; use a copy or re-bind";
 }
 
-const std::set<std::string> kClosers{"tcp_close", "lib_close"};
 std::string escapes_return(const std::string &p) { return "ref `" + p + "` escapes via return"; }
 std::string escapes_spawn(const std::string &p) { return "ref `" + p + "` escapes via spawn"; }
 std::string two_writers(const std::string &p, const std::string &a, const std::string &b) {
@@ -95,22 +91,22 @@ struct Holder {
 };
 
 struct State {
-    std::map<std::string, int> caps;                        // place -> capability
-    std::map<std::string, std::vector<Holder>> who;          // place -> who claims it
-    std::map<std::string, std::string> alias;                // binding -> the place it denotes
-    std::map<std::string, std::pair<std::string, int>> second;  // place -> a second writer
-    std::set<std::string> copies;                            // bindings holding a Copy value
-    std::set<std::string> nums;                              // bindings holding a number
-    std::set<std::string> params;                            // storage belongs to the caller
-    std::set<std::string> muts;                              // bindings declared `let mut`
+    std::map<std::string, int> caps;
+    std::map<std::string, std::vector<Holder>> who;
+    std::map<std::string, std::string> alias;
+    std::map<std::string, std::pair<std::string, int>> second;
+    std::set<std::string> copies;
+    std::set<std::string> nums;
+    std::set<std::string> params;
+    std::set<std::string> muts;
     struct Verb {
-        std::string how;      // "moved" or "sent"
-        bool root = false;    // the whole place went, not one path inside it
+        std::string how;
+        bool root = false;
         int line = 0;
     };
-    std::map<std::string, Verb> verb;                        // place -> how it went
-    std::set<std::string> consts;                            // `const`: the walk owns it
-    std::map<std::string, std::string> anns;                 // binding -> declared type
+    std::map<std::string, Verb> verb;
+    std::set<std::string> consts;
+    std::map<std::string, std::string> anns;
 
     std::string place(std::string name) const {
         for (int i = 0; i < 32; i++) {
@@ -126,7 +122,6 @@ struct State {
         return it == caps.end() ? kNone : it->second;
     }
 
-    // Take the place at `cap` for `name`; an earlier name keeps its own claim.
     void claim(const std::string &raw, int c, const std::string &name, int line) {
         std::string p = place(raw);
         caps[p] = c;
@@ -137,10 +132,6 @@ struct State {
         who[p] = std::move(held);
     }
 
-    // Drop what was learned about a place and everything under it. A loop body
-    // declares its own bindings, and those are fresh at the top of every
-    // iteration: carrying `s: moved` out of pass one into pass two is what made
-    // `let s = ...; let t = move s` inside a loop read as a use-after-move.
     void forget(const std::string &place) {
         for (auto it = caps.begin(); it != caps.end();) {
             if (it->first == place || it->first.compare(0, place.size() + 1, place + ".") == 0)
@@ -174,18 +165,21 @@ struct State {
         }
     }
 
-    void join_from(const State &other) {
-        for (const auto &kv : other.verb) verb.insert({kv.first, kv.second});
+    bool join_from(const State &other) {
+        bool changed = false;
+        for (const auto &kv : other.verb) changed |= verb.insert({kv.first, kv.second}).second;
         std::set<std::string> places;
         for (const auto &kv : caps) places.insert(kv.first);
         for (const auto &kv : other.caps) places.insert(kv.first);
         for (const std::string &p : places) {
-            int merged = join(cap(p), other.cap(p));
+            const int old = cap(p);
+            const int merged = join(old, other.cap(p));
             if (merged == kNone) {
-                caps.erase(p);
-                who.erase(p);
+                changed |= caps.erase(p) > 0;
+                changed |= who.erase(p) > 0;
                 continue;
             }
+            changed |= merged != old;
             caps[p] = merged;
             auto o = other.who.find(p);
             if (o != other.who.end()) {
@@ -195,16 +189,17 @@ struct State {
                     for (const Holder &cur_h : vec) {
                         if (cur_h.name == h.name && cur_h.cap == h.cap) { dup = true; break; }
                     }
-                    if (!dup) vec.push_back(h);
+                    if (!dup) {
+                        vec.push_back(h);
+                        changed = true;
+                    }
                 }
             }
         }
+        return changed;
     }
 };
 
-// The verdict for a use of something gone: the text, and where it went. A move
-// of the whole place carries the advice and points at the line that took it; a
-// move of one path inside it carries neither.
 std::pair<std::string, std::optional<std::pair<int, std::string>>> gone_message(
     const State &st, const std::string &place, const std::string &under) {
     auto it = st.verb.find(under);
@@ -237,21 +232,19 @@ std::optional<std::string> place_of(const Expr *e) {
 
 std::vector<std::string> prefixes_of(std::string p) {
     std::vector<std::string> out{p};
-    while (p.find('.') != std::string::npos) {
-        p = p.substr(0, p.rfind('.'));
+    for (size_t dot = p.rfind('.'); dot != std::string::npos; dot = p.rfind('.')) {
+        p.resize(dot);
         out.push_back(p);
     }
     return out;
 }
 
-// Moving `p.x` leaves `p.y` alone, so only a prefix makes a place gone.
 std::optional<std::string> moved_under(const State &st, const std::string &p) {
     for (const std::string &pre : prefixes_of(p))
         if (st.cap(pre) == kMoved) return pre;
     return std::nullopt;
 }
 
-// `v[0]` is a value when `v` is declared `vec[i64]`: SPEC 10, Copy elements.
 bool elem_copy(const State &st, const Expr *base) {
     while (base && base->k == EK::Quest && !base->kids.empty()) base = base->kids[0].get();
     if (base == nullptr) return false;
@@ -264,7 +257,6 @@ bool elem_copy(const State &st, const Expr *base) {
     return !el.empty() && is_copy_scalar_ann(el);
 }
 
-// A move of `p` cannot happen while something inside `p` has been moved out.
 std::optional<std::string> moved_below(const State &st, const std::string &p) {
     for (const auto &kv : st.caps)
         if (kv.first.rfind(p + ".", 0) == 0 && kv.second == kMoved) return kv.first;
@@ -310,24 +302,16 @@ bool copy_expr(const Expr *e) {
 
 std::string root_name(const std::string &p) { return p.substr(0, p.find('.')); }
 
-
-// `let` bindings and loop variables of this block. Nested blocks are their own
-// scopes and hand nothing back, so the walk does not descend: a loop-carried
-// value can only be one this level declares.
 static std::set<std::string> bound_in(const View &body) {
     std::set<std::string> out;
     for (const Stmt *sp : body) {
         if (!sp) continue;
         const Stmt &s = *sp;
-        // `let [a, b] = pair` is lowered to one `Let` per name, so a plain `Let`
-        // covers destructuring without a second spelling here.
         if ((s.k == SK::Let || s.k == SK::ForRange || s.k == SK::ForIter) && !s.a.empty())
             out.insert(s.a);
     }
     return out;
 }
-
-// names used inside a subtree, for the last-use table and for `spawn`
 
 void used_stmt(const Stmt &s, std::vector<std::string> &acc);
 
@@ -345,19 +329,14 @@ void used_expr(const Expr *e, std::vector<std::string> &acc) {
 }
 
 void used_stmt(const Stmt &s, std::vector<std::string> &acc) {
-    used_expr(s.e1.get(), acc);
-    used_expr(s.e2.get(), acc);
-    used_expr(s.e3.get(), acc);
-    for (const auto &t : s.body) used_stmt(*t, acc);
-    for (const auto &t : s.body2) used_stmt(*t, acc);
-    if (s.els) used_stmt(*s.els, acc);
+    each_stmt_expr(s, [&](const Expr &e) { used_expr(&e, acc); });
+    each_child_stmt(s, [&](const Stmt &c) { used_stmt(c, acc); });
     if (s.k == SK::ExportFn || s.k == SK::Fn) {
         for (const FnDecl &f : s.fns)
             for (const auto &t : f.body) used_stmt(*t, acc);
     }
 }
 
-// Statement order, nested bodies included: the same order the walk counts in.
 void flatten(const View &stmts, std::vector<const Stmt *> &order) {
     for (const Stmt *s : stmts) {
         if (s == nullptr) continue;
@@ -383,7 +362,6 @@ std::map<std::string, int> index_uses(const View &body) {
     return last;
 }
 
-
 struct Walk {
     const std::map<std::string, std::vector<Mode>> &modes;
     const std::map<std::string, std::map<std::string, std::string>> &struct_fields;
@@ -392,13 +370,18 @@ struct Walk {
          const std::map<std::string, std::map<std::string, std::string>> &sf,
          const std::map<std::string, std::string> &fr)
         : modes(m), struct_fields(sf), fn_rets(fr) {}
-    std::map<std::string, int> last;                  // name -> last use index
+    std::map<std::string, int> last;
     std::vector<BorrowDiag> out;
     int index = 0;
-    int cur = 0;                                      // line of the current statement
+    int cur = 0;
+    std::vector<std::vector<State>> loop_exits;
 
-    // A number by construction. `+` and `*` also build strings and vectors, so they
-    // count only over operands that are numbers themselves.
+    void join_arm(State &st, const State &arm, const View &body) {
+        if (exits(body)) return;
+        if (!diverts(body)) st.join_from(arm);
+        else if (!loop_exits.empty()) loop_exits.back().push_back(arm);
+    }
+
     bool numeric(const State &st, const Expr *e) const {
         if (e == nullptr) return false;
         switch (e->k) {
@@ -421,7 +404,6 @@ struct Walk {
         }
     }
 
-    // A number or a bool whatever the operands hold, so `let y = x` of it is a copy.
     bool scalar_result(const State &st, const Expr *e) const {
         if (e == nullptr) return false;
         if (e->k == EK::Un) return e->a != "&";
@@ -561,7 +543,6 @@ struct Walk {
         }
     }
 
-    // A view's last use has passed: the place goes back to its owner.
     void expire(State &st) {
         for (auto it = st.who.begin(); it != st.who.end();) {
             std::vector<Holder> kept;
@@ -592,7 +573,7 @@ struct Walk {
     void stmt(const Stmt &s, State &st) {
         index += 1;
         if (s.line) cur = s.line;
-        if (is_decl_stmt(s.k)) return;          // every body is walked on its own
+        if (is_decl_stmt(s.k)) return;
         switch (s.k) {
         case SK::Let: return let_stmt(s, st);
         case SK::Set: return assign(std::optional<std::string>(s.a), s.e1.get(), st, cur);
@@ -615,8 +596,8 @@ struct Walk {
             State b = st;
             block(else_body, b);
             for (const std::string &name : bound_in(else_body)) b.forget(name);
-            if (!exits(then_body)) st.join_from(a);
-            if (!exits(else_body)) st.join_from(b);
+            join_arm(st, a, then_body);
+            join_arm(st, b, else_body);
             return;
         }
         case SK::While:
@@ -637,24 +618,19 @@ struct Walk {
             State c = st;
             block(else_body, c);
             for (const std::string &name : bound_in(else_body)) c.forget(name);
-            if (!exits(try_body)) st.join_from(a);
-            if (!exits(catch_body)) st.join_from(b);
-            if (!exits(else_body)) st.join_from(c);
+            join_arm(st, a, try_body);
+            join_arm(st, b, catch_body);
+            join_arm(st, c, else_body);
             return;
         }
         case SK::Spawn:
         case SK::Scope: return spawn(s, st);
         case SK::Unsafe: {
-            // `unsafe` is the program saying it knows better than the checker,
-            // so nothing inside it decides a verdict outside it.
             State shadow = st;
             block(view(s.body), shadow);
             return;
         }
         case SK::Defer:
-            // Deferred code runs when the scope ends, after everything that
-            // follows it: claiming a move here would refuse the ordinary uses
-            // in between.
             return;
         default:
             expr(s.e1.get(), st, false, cur);
@@ -669,13 +645,12 @@ struct Walk {
     void loop(const Stmt &s, State &st) {
         expr(s.e1.get(), st, false, cur);
         if (s.k == SK::ForRange) expr(s.e2.get(), st, false, cur);
-        // A body runs zero or more times, so its effect joins with "not taken";
-        // the lattice has height five, which two passes reach. The body's own
-        // bindings are dropped from the seed: they are fresh every iteration.
         std::set<std::string> declared = bound_in(view(s.body));
         if ((s.k == SK::ForRange || s.k == SK::ForIter) && !s.a.empty())
             declared.insert(s.a);
         const int loop_base = index;
+        const bool leaves = diverts(view(s.body));
+        loop_exits.emplace_back();
         for (int i = 0; i < 2; i++) {
             index = loop_base;
             State once = st;
@@ -683,14 +658,21 @@ struct Walk {
             if (s.k == SK::ForRange && !s.a.empty()) once.copies.insert(s.a);
             block(view(s.body), once);
             for (const std::string &name : declared) once.forget(name);
-            st.join_from(once);
+            if (leaves) {
+                loop_exits.back().push_back(std::move(once));
+                break;
+            }
+            if (!st.join_from(once)) break;
         }
+        std::vector<State> after = std::move(loop_exits.back());
+        loop_exits.pop_back();
+        for (const State &e : after) st.join_from(e);
     }
 
     void ret(const Stmt &s, State &st) {
         auto place = place_of(s.e1.get());
         if (place && st.params.count(root_name(st.place(*place)))) {
-            expr(s.e1.get(), st, false, cur);   // a parameter borrow is not an escape
+            expr(s.e1.get(), st, false, cur);
             return;
         }
         if (place) {
@@ -702,8 +684,6 @@ struct Walk {
     }
 
     void spawn(const Stmt &s, State &st) {
-        // A child copies the frame: its writes are the sharing pass's business,
-        // but a view read inside it would outlive the parent frame.
         std::vector<std::string> names;
         for (const auto &t : s.body) used_stmt(*t, names);
         for (const std::string &n : names) {
@@ -735,9 +715,7 @@ struct Walk {
             st.consts.erase(name);
         }
         if (!ann.empty()) st.anns[name] = ann;
-        if (mut) st.muts.insert(name);   // a mutable binding is a writer of its place
-        // `i64`, `f64`, `bool` and a binding that holds one are copies: no view,
-        // no borrow, no second place.
+        if (mut) st.muts.insert(name);
         if (copylike) {
             st.copies.insert(name);
             if (number) st.nums.insert(name);
@@ -745,15 +723,15 @@ struct Walk {
         }
         if (!place || !is_alias(e)) {
             if (s.konst) st.consts.insert(name);
-            return;                            // a fresh value: `name` owns it
+            return;
         }
         if (e->k == EK::Move) {
             auto inside = moved_below(st, st.place(*place));
             if (inside) note(cur, moved_use(st.place(*place)));
-            return;                           // the move claimed the place
+            return;
         }
         const std::string owner = st.place(*place);
-        if (st.consts.count(owner)) return;    // a const alias: the walk explains it
+        if (st.consts.count(owner)) return;
         if (st.cap(owner) == kMoved || st.cap(*place) == kMoved) {
             note(cur, moved_use(name));
             return;
@@ -761,8 +739,6 @@ struct Walk {
         if (mut) {
             auto holder = live_reader(st, *place, name);
             if (holder) {
-                // Two names over one buffer, one of them exclusive: a mutable
-                // target is a second writer, an immutable one is a refused write.
                 if (st.muts.count(owner))
                     note(cur, two_writers(owner, name, holder->name),
                          std::make_pair(holder->line,
@@ -778,7 +754,6 @@ struct Walk {
                      std::make_pair(other->line, "first borrow `" + other->name + "` here"));
             st.alias[name] = owner;
             st.claim(owner, kWrite, name, cur);
-            // The owner is still a mutable place of its own: two names, one buffer.
             if (!st.second.count(owner)) st.second[owner] = {name, cur};
         } else {
             st.alias[name] = owner;
@@ -795,9 +770,6 @@ struct Walk {
             note(line, assign_while_read(p, holder->name),
                  std::make_pair(holder->line, "borrowed by `" + holder->name + "` here"));
         if (p.find('.') != std::string::npos) {
-            // Writing *into* a value is a use of it, unless the write lands on
-            // exactly what was moved out: that is how a moved field comes back
-            // (`let a = move p.x` then `p.x = 9`).
             auto gone = moved_under(st, p);
             if (gone && *gone != p) {
                 auto [msg, rel] = gone_message(st, root_name(p), *gone);
@@ -805,7 +777,6 @@ struct Walk {
                 return;
             }
         }
-        // Replacing `p` restores `p` and any moved sub-places under it.
         const std::string sub = p + ".";
         for (auto it = st.caps.begin(); it != st.caps.end();) {
             if ((it->first == p || it->first.compare(0, sub.size(), sub) == 0) &&
@@ -855,8 +826,6 @@ struct Walk {
                 if (st.cap(p) == kMoved) note(line, gone_message(st, p, p).first);
                 auto holder = live_reader(st, p, std::nullopt);
                 if (holder) {
-                    // A move out of a borrowed place does not happen: the walk
-                    // refuses it and the alias stays usable.
                     note(line, move_while_read(p, holder->name),
                          std::make_pair(holder->line,
                                         "borrowed by `" + holder->name + "` here"));
@@ -980,11 +949,6 @@ void one_body(const View &stmts, const std::vector<Param> &params,
     for (BorrowDiag &d : walk.out) out.push_back(std::move(d));
 }
 
-// The modes a call resolves to inside `f`: a fn declared there hides a
-// top-level fn of the same name.
-// The modes of the file plus those of the functions nested in `f`. Only a
-// function that has nested ones pays for a table of its own: one copy of the
-// whole table per function made 5,000 functions take seconds to check.
 const std::map<std::string, std::vector<Mode>> &modes_inside(
     const FnDecl &f, const std::map<std::string, std::vector<Mode>> &modes,
     std::map<std::string, std::vector<Mode>> &own) {
@@ -996,8 +960,7 @@ const std::map<std::string, std::vector<Mode>> &modes_inside(
         if (n->fns[0].name) own[*n->fns[0].name] = modes_of(n->fns[0]);
     return own;
 }
-
-}  // namespace
+}
 
 std::vector<BorrowDiag> cap_verdicts(
     const std::vector<StmtP> &body,
@@ -1049,7 +1012,6 @@ std::vector<BorrowDiag> cap_verdicts(
         top.push_back(sp.get());
     }
     one_body(top, {}, modes, struct_fields, fn_rets, out);
-    // The same finding twice is one finding.
     std::vector<BorrowDiag> unique;
     std::set<std::pair<int, std::string>> seen;
     for (const BorrowDiag &d : out)

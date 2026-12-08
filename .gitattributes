@@ -20,4 +20,3 @@ lang/engine/crt/*.h linguist-language=C
 examples/*.h linguist-language=C
 lang/tests/** linguist-vendored
 scripts/** linguist-vendored
-editors/** linguist-vendored

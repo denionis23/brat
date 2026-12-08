@@ -8,7 +8,6 @@
 #include <set>
 
 namespace {
-
 using View = StmtView;
 constexpr View (*view)(const std::vector<StmtP> &) = &stmt_view;
 constexpr View (*else_of)(const Stmt &) = &stmt_else_of;
@@ -69,11 +68,10 @@ void each_expr(const Expr *e, const std::function<void(const Expr &)> &fn) {
 
 void each_expr_in(const View &body, const std::function<void(const Expr &)> &fn) {
     each_stmt(body, [&](const Stmt &s) {
-        for (const Expr *e : {s.e1.get(), s.e2.get(), s.e3.get()}) each_expr(e, fn);
+        each_stmt_expr(s, [&](const Expr &e) { each_expr(&e, fn); });
     });
 }
 
-// The effect row of one body, without following calls.
 std::set<std::string> local_row(const View &body) {
     std::set<std::string> row;
     each_stmt(body, [&](const Stmt &s) {
@@ -107,9 +105,6 @@ struct BodyInfo {
     std::set<std::string> params;
 };
 
-// Keyed by the name a call uses. A fn declared inside another one shares its
-// bare name with any other fn of that name, and a call is charged with all of
-// them: the passes below resolve a callee by name alone.
 using Bodies = std::multimap<std::string, BodyInfo>;
 
 Bodies collect_bodies(const std::vector<StmtP> &body) {
@@ -142,7 +137,6 @@ Bodies collect_bodies(const std::vector<StmtP> &body) {
     return out;
 }
 
-// Union over the call graph until nothing grows: a caller inherits its callees.
 std::map<std::string, std::set<std::string>>
 rows_of(const Bodies &bodies, const std::set<std::string> &externs,
         std::map<std::string, std::vector<std::string>> &by_short) {
@@ -274,8 +268,7 @@ std::vector<std::string> outer_writes(const View &body, const std::set<std::stri
     walk_block(body, local);
     return hits;
 }
-
-}  // namespace
+}
 
 std::vector<BorrowDiag> parfor_rules(const std::vector<StmtP> &body, const FnTable &funcs) {
     std::vector<BorrowDiag> out;

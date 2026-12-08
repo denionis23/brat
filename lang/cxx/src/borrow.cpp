@@ -1,5 +1,3 @@
-// Intraprocedural ownership, move, and borrow checker.
-// Preserves deterministic check and declaration ordering for `warns` and `errs`.
 #include <functional>
 #include "borrow.h"
 
@@ -19,8 +17,6 @@
 #include <vector>
 
 namespace {
-
-
 const std::set<std::string> BUILTINS = {
     "print", "log.info", "log.warn", "log.error",
     "trace.span",
@@ -64,31 +60,17 @@ std::set<std::string> builtin_heads() {
 
 const std::set<std::string> BUILTIN_HEADS = builtin_heads();
 
-// A handle that is taken away by a consuming builtin: closing a socket twice is
-// a use of a moved value, not a runtime guess.
 const std::map<std::string, std::string> CONSUMES = {{"tcp_close", "closed"}};
-
 
 std::string root_of(const std::string &name) {
     size_t dot = name.find('.');
     return dot == std::string::npos ? name : name.substr(0, dot);
 }
 
-bool starts_with(const std::string &s, const std::string &p) {
-    return s.size() >= p.size() && s.compare(0, p.size(), p) == 0;
-}
-
-bool ends_with(const std::string &s, const std::string &p) {
-    return s.size() >= p.size() && s.compare(s.size() - p.size(), p.size(), p) == 0;
-}
-
 bool has_copy_ann(const std::optional<std::string> &v) {
     return v && is_copy_scalar_ann(*v);
 }
 
-
-// One binding as the pass sees it. `src`/`srcs` name the storage a `let y = x`
-// aliases, `dl` is the line that should have said `mut`.
 struct Decl {
     bool mut = false;
     bool ref = false;
@@ -110,18 +92,14 @@ struct Decl {
     bool borrowed_ptr = false;
     bool spawn_frozen = false;
     bool clo_outer = false;
-    bool global = false;               // a `let` of the file itself, one value for every closure
+    bool global = false;
     std::set<std::string> clo_muts;
     std::optional<std::pair<std::string, int>> frozen_by;
 };
 
-// Insertion-ordered symbol table so leaked-pointer and borrow diagnostics
-// are emitted in declaration order.
 struct Decls {
     std::vector<std::pair<std::string, std::shared_ptr<Decl>>> v;
-    // In a fn body: the scope the fn is declared in. Null outside any fn.
     const Decls *outer = nullptr;
-    // The scope of the file itself. A copy made for a block or a fn is not.
     bool file = false;
 
     Decl *find(const std::string &n) {
@@ -153,8 +131,8 @@ struct Borrow {
     std::string name;
     bool mut = false;
     int line = 0;
-    int born = 0;                      // statement index the borrow was taken in
-    bool of_index = false;             // taken by `let t = v[i]`
+    int born = 0;
+    bool of_index = false;
 };
 
 struct Borrows {
@@ -175,20 +153,14 @@ struct Borrows {
     }
 };
 
-
 struct Errs {
     std::vector<BorrowDiag> v;
     int line = 0;
-    int idx = 0;                       // index of the statement being walked
+    int idx = 0;
     int in_spawn = 0;
-    // Roots of the containers a `for` is walking right now, innermost last:
-    // `(root, line_of_the_for)`. Keyed on `(root, for_line)`.
     std::vector<std::pair<std::string, int>> iters;
-    // Moves executed anywhere inside an active `try` body: an exception after a
-    // move reaches `catch` with that binding already consumed.
     std::vector<Decls> try_sinks;
-    // Names from outside the current function/closure frame (not owned by its
-    // `return`), and active `defer` expressions `(expr, line)` in registration order.
+    std::vector<std::vector<Decls>> loop_exits;
     std::set<std::string> fn_floor;
     std::vector<std::pair<const Expr *, int>> active_defers;
 
@@ -229,8 +201,6 @@ std::vector<ParamMode> fn_modes(const std::vector<Param> &params) {
     return out;
 }
 
-// Every entry cloned, for where a branch must not see the other branch's
-// moves.
 Decls copy_decl(const Decls &d) {
     Decls out;
     out.outer = d.outer;
@@ -240,13 +210,11 @@ Decls copy_decl(const Decls &d) {
 }
 Borrows copy_borrows(const Borrows &b) { return b; }
 
-
 const Expr *skip_quest(const Expr *e) {
     while (e && e->k == EK::Quest && !e->kids.empty()) e = e->kids[0].get();
     return e;
 }
 
-// Path naming the storage `e` denotes, or nothing when `e` computes a value.
 std::optional<std::string> place_of(const Expr *e) {
     e = skip_quest(e);
     if (!e) return std::nullopt;
@@ -283,8 +251,6 @@ std::optional<std::string> path_of(const Expr *e) {
     return std::nullopt;
 }
 
-// Dotted path of a pure name chain. A bare uppercase name arrives from the
-// parser as a zero-arg call, and is the same chain; `f().b` is not.
 std::optional<std::string> write_path(const Expr *e) {
     if (!e) return std::nullopt;
     if (e->k == EK::Var) return e->a;
@@ -299,9 +265,6 @@ std::optional<std::string> write_path(const Expr *e) {
     return std::nullopt;
 }
 
-// The parser reads any bare uppercase identifier as a zero-arg call, so a
-// local named `C` arrives as a call. Naming a local in scope with no arguments
-// is a read of that local, and the ownership rules have to see the place.
 std::optional<std::string> deref_var(const Expr *e, const Decls &decl, FnTable &funcs) {
     if (e && e->k == EK::Call && e->kids.empty() && e->a.find('.') == std::string::npos &&
         decl.has(e->a) && funcs.sigs.count(e->a) == 0) {
@@ -312,17 +275,13 @@ std::optional<std::string> deref_var(const Expr *e, const Decls &decl, FnTable &
 
 bool paths_conflict(const std::string &p, const std::string &q) {
     if (p == q) return true;
-    if (starts_with(p, q + ".") || starts_with(q, p + ".")) return true;
+    if ((p).starts_with(q + ".") || (q).starts_with(p + ".")) return true;
     if (q == p + ".*" || p == q + ".*") return true;
-    if (ends_with(q, ".*") && starts_with(p, q.substr(0, q.size() - 1))) return true;
-    if (ends_with(p, ".*") && starts_with(q, p.substr(0, p.size() - 1))) return true;
+    if (q.ends_with(".*") && p.starts_with(std::string_view(q).substr(0, q.size() - 1))) return true;
+    if (p.ends_with(".*") && q.starts_with(std::string_view(p).substr(0, p.size() - 1))) return true;
     return false;
 }
 
-
-std::string trim_ann(const std::string &raw) {
-    return trim_type_ann(raw);
-}
 
 std::optional<std::string> infer_expr_ann(const Expr *e, const Decls &decl,
                                           const FnTable *funcs = nullptr) {
@@ -339,7 +298,7 @@ std::optional<std::string> infer_expr_ann(const Expr *e, const Decls &decl,
     case EK::Var: {
         const Decl *d = decl.find(e->a);
         if (!d || !d->ann) return std::nullopt;
-        return trim_ann(*d->ann);
+        return trim_type_ann(*d->ann);
     }
     case EK::StructLit:
         if (funcs && funcs->struct_fields.count(e->a)) return e->a;
@@ -385,7 +344,7 @@ std::optional<std::string> infer_expr_ann(const Expr *e, const Decls &decl,
         if (e->a == "re_find") return std::string("Option[str]");
         if (!funcs) return std::nullopt;
         auto rit = funcs->fn_rets.find(e->a);
-        return rit == funcs->fn_rets.end() ? std::nullopt : std::optional<std::string>(trim_ann(rit->second));
+        return rit == funcs->fn_rets.end() ? std::nullopt : std::optional<std::string>(trim_type_ann(rit->second));
     }
     case EK::MCall: {
         if (e->kids.empty()) return std::nullopt;
@@ -396,7 +355,7 @@ std::optional<std::string> infer_expr_ann(const Expr *e, const Decls &decl,
         if (funcs && ((e->kids[0]->k == EK::Call && e->kids[0]->kids.empty()) ||
                       (e->kids[0]->k == EK::Var && !decl.has(e->kids[0]->a)))) {
             auto sit = funcs->fn_rets.find(e->kids[0]->a + "." + e->b);
-            if (sit != funcs->fn_rets.end()) return trim_ann(sit->second);
+            if (sit != funcs->fn_rets.end()) return trim_type_ann(sit->second);
         }
         auto recv_ann = infer_expr_ann(e->kids[0].get(), decl, funcs);
         if (recv_ann) {
@@ -412,7 +371,7 @@ std::optional<std::string> infer_expr_ann(const Expr *e, const Decls &decl,
             }
             if (funcs) {
                 auto mit = funcs->fn_rets.find(*recv_ann + "." + e->b);
-                if (mit != funcs->fn_rets.end()) return trim_ann(mit->second);
+                if (mit != funcs->fn_rets.end()) return trim_type_ann(mit->second);
             }
         }
         return std::nullopt;
@@ -420,20 +379,8 @@ std::optional<std::string> infer_expr_ann(const Expr *e, const Decls &decl,
     case EK::Idx: {
         auto ba = infer_expr_ann(e->kids.empty() ? nullptr : e->kids[0].get(), decl, funcs);
         if (!ba) return std::nullopt;
-        const std::string &a = *ba;
-        if (starts_with(a, "vec[") && ends_with(a, "]"))
-            return trim_ann(a.substr(4, a.size() - 5));
-        if (starts_with(a, "map[") && ends_with(a, "]")) {
-            std::string inner = a.substr(4, a.size() - 5);
-            int depth = 0;
-            size_t split = std::string::npos;
-            for (size_t i = 0; i < inner.size(); i++) {
-                if (inner[i] == '[') depth++;
-                else if (inner[i] == ']') depth--;
-                else if (inner[i] == ',' && depth == 0) split = i;
-            }
-            return trim_ann(split == std::string::npos ? inner : inner.substr(split + 1));
-        }
+        std::string el = container_elem_ann(*ba);
+        if (!el.empty()) return el;
         return std::nullopt;
     }
     case EK::Field: {
@@ -444,7 +391,7 @@ std::optional<std::string> infer_expr_ann(const Expr *e, const Decls &decl,
         if (sit == funcs->struct_fields.end()) return std::nullopt;
         auto fit = sit->second.find(e->b);
         if (fit == sit->second.end()) return std::nullopt;
-        return trim_ann(fit->second);
+        return trim_type_ann(fit->second);
     }
     default:
         return std::nullopt;
@@ -490,15 +437,10 @@ bool is_copy_expr(const Expr *e, const Decls &decl, const FnTable *funcs = nullp
     }
 }
 
-// The same question, asked with the function table in hand: a call to an extern
-// whose *declared* result is a scalar slot produces a fresh value.
 static bool is_copy_expr(const Expr *e, const Decls &decl, const FnTable &funcs) {
     return is_copy_expr(e, decl, &funcs);
 }
 
-// Only an annotation settles whether an element is Copy: `vec[i64]` reads an
-// element as a value, an unannotated binding is dynamically typed and `v[0]`
-// hands back a borrow of the slot.
 bool elem_copy(const Decls &decl, const Expr *base) {
     base = skip_quest(base);
     if (!base) return false;
@@ -515,8 +457,6 @@ bool elem_copy(const Decls &decl, const Expr *base) {
     return !el.empty() && is_copy_scalar_ann(el);
 }
 
-// Locals whose storage `e` aliases, so `let y = e` borrows them. Only container
-// wrappers propagate; anything that computes a fresh value yields nothing.
 void add_unique(std::vector<std::string> &out, const std::vector<std::string> &more) {
     for (const std::string &x : more) {
         if (std::find(out.begin(), out.end(), x) == out.end()) out.push_back(x);
@@ -644,7 +584,7 @@ std::vector<std::string> borrow_srcs(const Expr *e, const Decls &decl, FnTable &
                 auto sit = funcs.struct_fields.find(*base);
                 if (sit == funcs.struct_fields.end()) continue;
                 auto ft = sit->second.find(field);
-                if (ft == sit->second.end() || is_copy_scalar_ann(trim_ann(ft->second))) continue;
+                if (ft == sit->second.end() || is_copy_scalar_ann(trim_type_ann(ft->second))) continue;
                 add_unique(out, borrow_srcs(e->kids[ix].get(), decl, funcs));
             }
             if (!out.empty()) return out;
@@ -659,7 +599,6 @@ std::vector<std::string> borrow_srcs(const Expr *e, const Decls &decl, FnTable &
     }
 }
 
-
 Body wrap(const std::vector<StmtP> &v) {
     Body out;
     out.reserve(v.size());
@@ -667,7 +606,6 @@ Body wrap(const std::vector<StmtP> &v) {
     return out;
 }
 
-// Walk branch body statements.
 Body else_body(const Stmt &s) {
     if (s.els->k == SK::Block) return wrap(s.els->body);
     return Body{s.els.get()};
@@ -675,7 +613,6 @@ Body else_body(const Stmt &s) {
 
 void vars_in(const Expr *e, std::vector<std::string> &acc);
 
-// Collect variable names referenced inside `e` into `acc`.
 void vars_in(const Expr *e, std::vector<std::string> &acc) {
     if (!e) return;
     switch (e->k) {
@@ -689,9 +626,6 @@ void vars_in(const Expr *e, std::vector<std::string> &acc) {
     case EK::Move:
     case EK::Quest: vars_in(e->kids[0].get(), acc); break;
     case EK::Closure: {
-        // A closure body reads the enclosing scope: a captured name is a use of
-        // the binding it names. Its own parameters are bound by the body, so a
-        // parameter of the same spelling is not a use of the outer binding.
         std::vector<std::string> inner;
         for (const auto &st : e->fn->body) used_in_stmt(*st, inner);
         std::set<std::string> params;
@@ -701,8 +635,6 @@ void vars_in(const Expr *e, std::vector<std::string> &acc) {
         break;
     }
     case EK::ParFor: {
-        // The iterator, the unit and the operation are uses of the outer scope;
-        // the loop variable is bound by the body, so its uses are not.
         vars_in(e->kids[0].get(), acc);
         vars_in(e->kids[1].get(), acc);
         acc.push_back(e->b);
@@ -734,8 +666,6 @@ void vars_in(const Expr *e, std::vector<std::string> &acc) {
         break;
     }
 }
-
-void used_in_stmt(const Stmt &s, std::vector<std::string> &acc);
 
 void used_in_block(const Body &body, std::vector<std::string> &acc) {
     for (const Stmt *s : body) used_in_stmt(*s, acc);
@@ -805,14 +735,11 @@ void used_in_stmt(const Stmt &s, std::vector<std::string> &acc) {
     }
 }
 
-
 bool callee_known(const std::string &name, const Decls &decl, FnTable &funcs) {
     if (funcs.sigs.count(name) || BUILTINS.count(name)) return true;
     if (name.find('.') == std::string::npos) return decl.has(name);
     std::string head = root_of(name);
     if (decl.has(head) || funcs.sigs.count(head)) return true;
-    // `log` and `trace` are not values: past the dot stands one of the builtins
-    // above or nothing. `log.jnfo("x")` used to pass and fail in the C compiler.
     if (BUILTIN_HEADS.count(head)) return false;
     return funcs.heads.count(head) > 0;
 }
@@ -903,9 +830,6 @@ std::optional<BorrowNote> undeclared_rel(const std::string &name,
                       "file needs `import that.file`"};
 }
 
-
-// Bare top-level `fn` names are allowed only in these higher-order callback
-// argument positions (method -> argument index).
 const std::unordered_map<std::string, size_t> HOF_CB_ARG = {
     {"map", 0}, {"filter", 0}, {"any", 0}, {"all", 0}, {"find", 0},
     {"sort_by", 0}, {"fold", 1},
@@ -961,7 +885,7 @@ void check_expr(const Expr *e, Decls &decl, Errs &errs, FnTable &funcs, bool inp
         Decl pd = bare_decl();
         pd.copy = true;
         pd.ann = "i64";
-        sub.set(e->a, std::move(pd));   // the range counter is always an i64 value
+        sub.set(e->a, std::move(pd));
         Borrows none;
         walk_block(wrap(e->fn->body), sub, none, errs, funcs);
         break;
@@ -978,7 +902,6 @@ void check_expr(const Expr *e, Decls &decl, Errs &errs, FnTable &funcs, bool inp
         } else {
             bp = write_path(e->kids[0].get());
         }
-        // `helper.push(1)` reads a fn name as a value just like `helper[0]`.
         const bool fn_recv = bp && e->kids[0]->k == EK::Var && !decl.has(*bp) &&
                              funcs.sigs.count(*bp) && !funcs.heads.count(*bp);
         if (!bp || fn_recv || !callee_known(*bp + "." + e->b, decl, funcs)) {
@@ -1052,7 +975,6 @@ void walk_closure_arg(const Expr &a, Decls &decl, Errs &errs, FnTable &funcs) {
     auto saved_floor = errs.fn_floor;
     auto saved_defers = errs.active_defers;
     const int saved_line = errs.line;
-    // A `return` in the body leaves the closure, not the spawn it is written in.
     const int saved_spawn = errs.in_spawn;
     errs.in_spawn = 0;
     errs.fn_floor.clear();
@@ -1070,7 +992,6 @@ void walk_closure_arg(const Expr &a, Decls &decl, Errs &errs, FnTable &funcs) {
     errs.in_spawn = saved_spawn;
     errs.line = saved_line;
 }
-
 
 const char *advice(const std::string &verb) {
     if (verb == "closed") return "the handle was closed; open a new one instead of reusing this";
@@ -1171,9 +1092,6 @@ void scan_moves(const Expr *e, Decls &decl, Borrows &borrows, Errs &errs) {
             continue;
         }
         if (d->moved) {
-            // A consuming call reads its argument, and the read is already
-            // reported with the right verb; reporting again is the same error
-            // twice on one line.
             if (verb != "closed") {
                 errs.note("use of " + d->moved_verb + " `" + root + "` (hint: " +
                               advice(d->moved_verb) + ")",
@@ -1209,7 +1127,6 @@ void scan_moves(const Expr *e, Decls &decl, Borrows &borrows, Errs &errs) {
         note_try_move(errs, root, v, verb);
     }
 }
-
 
 std::string alias_owner(const std::string &name, const Decls &decl, int depth = 0) {
     if (depth > 32) return name;
@@ -1255,7 +1172,6 @@ bool alias_place_conflict(const std::string &root, const std::string &path, Decl
     return true;
 }
 
-// `(line, text)` for the `for` that is walking `root`, or nullopt.
 std::optional<BorrowNote> iterated_by(const std::string &root, Errs &errs) {
     for (auto it = errs.iters.rbegin(); it != errs.iters.rend(); ++it) {
         if (it->first == root) return rel_at(it->second, "iterated here by this `for`");
@@ -1263,10 +1179,6 @@ std::optional<BorrowNote> iterated_by(const std::string &root, Errs &errs) {
     return std::nullopt;
 }
 
-// A `for` holds a view of the container for the whole of its body; growing,
-// shrinking or rewriting that container underneath the walk is the write the
-// loop cannot survive. A rule, not a runtime guard: the runtime cannot see the
-// loop. Check mutation/move of active loop collection.
 bool iter_conflict(const std::string &root, Errs &errs) {
     std::optional<BorrowNote> rel = iterated_by(root, errs);
     if (!rel) return false;
@@ -1291,7 +1203,7 @@ bool check_write(const std::string &path, Decls &decl, Borrows &borrows, Errs &e
         return false;
     }
     for (const std::string &mp : d->moved_paths) {
-        if (starts_with(path, mp + ".")) {
+        if ((path).starts_with(mp + ".")) {
             errs.note("use of moved `" + mp + "`");
             return false;
         }
@@ -1316,8 +1228,6 @@ bool check_write(const std::string &path, Decls &decl, Borrows &borrows, Errs &e
     const std::vector<Borrow> *live = borrows.peek(root);
     if (live && !live->empty()) {
         const Borrow &b = live->back();
-        // `let t = v[i]` followed by `v[i] = v[j]` is the swap through a
-        // temporary, which the element borrow rules out.
         const std::string hint = index_store && b.of_index
             ? " (hint: `" + root + ".swap(i, j)` exchanges two items of a vector)" : "";
         errs.note("cannot assign `" + root + "` while borrowed by `" + b.name + "`" + hint,
@@ -1538,11 +1448,6 @@ void scan_calls(const Expr *e, Decls &decl, Borrows &borrows, Errs &errs, FnTabl
     if (!e) return;
     std::set<size_t> reported_ref_kids;
     if (e->k == EK::Call) {
-        // `&x` is an exclusive loan. C receives a writable pointer, so BRAT's
-        // aliasing rule has to hold at the boundary exactly as it does inside a
-        // function: two `&x` in one call means C may write the same place through
-        // two pointers (Rust refuses `f(&mut x, &mut x)`), and `&x` of a binding
-        // declared without `mut` is a write the program never allowed.
         std::map<std::string, int> amp_seen;
         for (const auto &kid : e->kids) {
             const Expr *arg = skip_quest(kid.get());
@@ -1689,8 +1594,6 @@ void scan_calls(const Expr *e, Decls &decl, Borrows &borrows, Errs &errs, FnTabl
             const Expr *arg = e->kids[1].get();
             if (arg && arg->k == EK::Var) {
                 const Decl *d = decl.find(arg->a);
-                // A parameter is a view of the caller's storage, so handing it
-                // to a channel would leave the receiver reading a dead frame.
                 if (d && d->param && d->mode.value_or(Mode::Ref) != Mode::Move) {
                     errs.note("cannot send `" + arg->a +
                               "`: a parameter is a view of the caller's storage; declare it "
@@ -1712,9 +1615,6 @@ void scan_calls(const Expr *e, Decls &decl, Borrows &borrows, Errs &errs, FnTabl
         std::optional<std::string> p;
         std::string who;
         if (kind && bwrite) {
-            // A receiver that is a plain name chain reads the way a dotted
-            // spelling did: the write lands on the root binding, and the full
-            // path names the call.
             p = root_of(*bwrite);
             who = *bwrite + "." + e->b;
         } else {
@@ -1738,8 +1638,6 @@ void scan_calls(const Expr *e, Decls &decl, Borrows &borrows, Errs &errs, FnTabl
             }
         }
     }
-    // A claim lasts as long as the call that made it: `f(m) + f(m)` runs one
-    // call after the other, while in `f(m, g(m))` `g` runs with `m` held by `f`.
     for (const auto &sub : e->kids) {
         const size_t held = claimed.size();
         scan_calls(sub.get(), decl, borrows, errs, funcs, claimed);
@@ -1807,10 +1705,8 @@ void scan_calls(const Expr *e, Decls &decl, Borrows &borrows, Errs &errs, FnTabl
     }
 }
 
-
 void walk_stmt(const Stmt &s, Decls &decl, Borrows &borrows, Errs &errs, FnTable &funcs);
 
-// Fold a block's exit state back in: a path taken once may run, or branch, twice.
 void merge_moved(Decls &decl, const Decls &post) {
     for (const auto &[n, d] : post.v) {
         Decl *t = decl.find(n);
@@ -1826,12 +1722,9 @@ void merge_moved(Decls &decl, const Decls &post) {
     }
 }
 
-// True when control cannot fall out of the body at the bottom: a `tcp_close` on
-// an error branch that returns must not count as a second close.
 bool always_exits(const Body &body) {
     if (body.empty()) return false;
     const Stmt &last = *body.back();
-    // Only `return` leaves the function: a `break` path still ends after the loop.
     if (last.k == SK::Return) return true;
     if (last.k == SK::If) {
         if (!last.els) return false;
@@ -1841,6 +1734,24 @@ bool always_exits(const Body &body) {
         return always_exits(wrap(last.body)) && always_exits(wrap(last.body2));
     }
     return false;
+}
+
+bool diverts(const Body &body) {
+    if (body.empty()) return false;
+    const Stmt &last = *body.back();
+    if (last.k == SK::Return || last.k == SK::Break) return true;
+    if (last.k == SK::If) return last.els && diverts(wrap(last.body)) && diverts(else_body(last));
+    if (last.k == SK::Try) return diverts(wrap(last.body)) && diverts(wrap(last.body2));
+    return false;
+}
+
+void merge_arm(Decls &decl, const Decls &arm, const Body &body, Errs &errs) {
+    if (always_exits(body)) return;
+    if (!diverts(body)) {
+        merge_moved(decl, arm);
+    } else if (!errs.loop_exits.empty()) {
+        errs.loop_exits.back().push_back(copy_decl(arm));
+    }
 }
 
 bool is_raw_ptr_decl(const Decl &d) {
@@ -1941,8 +1852,6 @@ std::map<std::string, int> walk_block(const Body &body, Decls &decl, Borrows &bo
     for (size_t i = 0; i < body.size(); i++) {
         const Stmt &s = *body[i];
         errs.idx = static_cast<int>(i);
-        // Calls bind to one declaration per block, so a second `fn` of the
-        // same name would leave one of the two bodies unreachable.
         const Stmt &d = s.k == SK::Pub && !s.body.empty() ? *s.body[0] : s;
         if ((d.k == SK::Fn || d.k == SK::ExportFn) && d.fns[0].name) {
             auto [first, fresh] = fn_lines.emplace(*d.fns[0].name, d.line);
@@ -2024,8 +1933,6 @@ bool ref_escapes_local(const std::string &name, const Decls &decl, int depth = 0
 
 void escaping_refs_name(const std::string &name, const Decls &decl, Errs &errs);
 
-// A borrow of a *parameter's* storage may escape: the caller owns that storage
-// and it outlives the call. A borrow of a local's storage still cannot.
 void escaping_refs(const Expr *e, const Decls &decl, FnTable &funcs, Errs &errs) {
     e = skip_quest(e);
     if (!e) return;
@@ -2074,7 +1981,6 @@ void escaping_refs_name(const std::string &name, const Decls &decl, Errs &errs) 
     if (d->src && *d->src != name) escaping_refs_name(*d->src, decl, errs);
 }
 
-// Walk a loop body twice: a `move` legal on pass one is a use-after-move on two.
 void walk_loop(const Body &body, Decls &decl, Borrows &borrows, Errs &errs, FnTable &funcs,
                const std::optional<std::string> &varname = std::nullopt,
                const Decl *vdecl = nullptr) {
@@ -2090,9 +1996,18 @@ void walk_loop(const Body &body, Decls &decl, Borrows &borrows, Errs &errs, FnTa
         for (const auto &[n, d] : decl.v) out[n] = {d->moved, d->moved_paths};
         return out;
     };
+    errs.loop_exits.emplace_back();
     auto before = fingerprint();
-    merge_moved(decl, one());
-    if (fingerprint() != before) merge_moved(decl, one());
+    auto fold = [&]() {
+        Decls sub = one();
+        if (diverts(body)) errs.loop_exits.back().push_back(std::move(sub));
+        else merge_moved(decl, sub);
+    };
+    fold();
+    if (fingerprint() != before) fold();
+    std::vector<Decls> exits = std::move(errs.loop_exits.back());
+    errs.loop_exits.pop_back();
+    for (const Decls &e : exits) merge_moved(decl, e);
 }
 
 void walk_set(const std::string &path, const Expr *value, Decls &decl, Borrows &borrows,
@@ -2130,14 +2045,12 @@ void walk_set(const std::string &path, const Expr *value, Decls &decl, Borrows &
     } else {
         std::set<std::string> kept;
         for (const std::string &mp : d->moved_paths) {
-            if (mp != path && !starts_with(mp, path + ".")) kept.insert(mp);
+            if (mp != path && !(mp).starts_with(path + ".")) kept.insert(mp);
         }
         d->moved_paths = std::move(kept);
     }
 }
 
-// A fn declared inside `f` is a name in `f` and in the fns nested in it, and
-// in no other function. A top-level fn of the same name is put back on exit.
 struct NestedScope {
     FnTable &funcs;
     decltype(FnTable::sigs) inner, outside;
@@ -2249,8 +2162,6 @@ void walk_stmt(const Stmt &s, Decls &decl, Borrows &borrows, Errs &errs, FnTable
             bpath = path_of(s.e1.get());
         }
         if (bwrite) {
-            // A write through a name chain is the statement a dotted spelling
-            // used to build, so it takes the plain-`set` checks and bookkeeping.
             walk_set(*bwrite + "." + s.a, s.e2.get(), decl, borrows, errs, funcs);
             return;
         }
@@ -2279,7 +2190,7 @@ void walk_stmt(const Stmt &s, Decls &decl, Borrows &borrows, Errs &errs, FnTable
         if (s.e1 && s.e1->k == EK::Var) {
             Decl *d = decl.find(s.e1->a);
             if (d && d->owned) {
-                d->moved = true;               // returning it hands it to the caller
+                d->moved = true;
                 d->moved_line = errs.line;
                 note_try_move(errs, s.e1->a, s.e1->a, "moved");
             }
@@ -2309,8 +2220,6 @@ void walk_stmt(const Stmt &s, Decls &decl, Borrows &borrows, Errs &errs, FnTable
     case SK::ExportFn: {
         const FnDecl &f = s.fns[0];
         NestedScope nested(f, funcs);
-        // A nested fn is a plain C function with no frame to read from: its
-        // body starts from the top-level names, as any fn does.
         const Decls *top = &decl;
         while (top->outer) top = top->outer;
         Decls sub = copy_decl(*top);
@@ -2319,7 +2228,6 @@ void walk_stmt(const Stmt &s, Decls &decl, Borrows &borrows, Errs &errs, FnTable
         auto saved_floor = errs.fn_floor;
         auto saved_defers = errs.active_defers;
         auto saved_sinks = std::move(errs.try_sinks);
-        // A `return` in here leaves this fn, not the spawn it is declared in.
         const int saved_spawn = errs.in_spawn;
         errs.in_spawn = 0;
         errs.fn_floor.clear();
@@ -2352,13 +2260,11 @@ void walk_stmt(const Stmt &s, Decls &decl, Borrows &borrows, Errs &errs, FnTable
                 Borrows bs = copy_borrows(borrows);
                 walk_block(ebody, post, bs, errs, funcs);
             }
-            // Only an arm that can fall through carries its moves onward; an
-            // arm that returns takes them out of the function.
-            if (!always_exits(wrap(s.body))) merge_moved(decl, pre);
-            if (!always_exits(ebody)) merge_moved(decl, post);
+            merge_arm(decl, pre, wrap(s.body), errs);
+            merge_arm(decl, post, ebody, errs);
             return;
         }
-        if (!always_exits(wrap(s.body))) merge_moved(decl, pre);
+        merge_arm(decl, pre, wrap(s.body), errs);
         return;
     }
     case SK::While: {
@@ -2374,13 +2280,10 @@ void walk_stmt(const Stmt &s, Decls &decl, Borrows &borrows, Errs &errs, FnTable
         scan_moves(s.e1.get(), decl, borrows, errs);
         std::vector<std::pair<std::string, std::string>> claimed;
         scan_calls(s.e1.get(), decl, borrows, errs, funcs, claimed);
-        // Only a *place* pins the walk: `for x in v.copy()` walks a fresh
-        // container and `path_of` answers nullopt for a call; a range pins
-        // nothing, so `for i in 0..3 { v.push(i) }` stays legal.
         Decl iter_d = bare_decl();
         if (auto ia = infer_expr_ann(s.e1.get(), decl, &funcs)) {
-            if (starts_with(*ia, "vec[") && ends_with(*ia, "]")) {
-                std::string el = trim_ann(ia->substr(4, ia->size() - 5));
+            if ((*ia).starts_with("vec[") && (*ia).ends_with("]")) {
+                std::string el = trim_type_ann(ia->substr(4, ia->size() - 5));
                 if (!el.empty()) {
                     iter_d.ann = el;
                     iter_d.copy = is_copy_scalar_ann(el);
@@ -2436,7 +2339,6 @@ void walk_stmt(const Stmt &s, Decls &decl, Borrows &borrows, Errs &errs, FnTable
         return;
     }
     case SK::Scope: {
-        // The block joins rather than branches: it walks the caller's own table.
         walk_block(wrap(s.body), decl, borrows, errs, funcs);
         merge_moved(decl, decl);
         return;
@@ -2536,8 +2438,6 @@ void walk_stmt(const Stmt &s, Decls &decl, Borrows &borrows, Errs &errs, FnTable
         for (const Variant &v : s.variants) funcs.sigs[v.name] = {};
         return;
     case SK::Block:
-        // Never a statement in a tree the parser builds; walked anyway so that
-        // -Werror=switch keeps the enumeration honest.
         walk_block(wrap(s.body), decl, borrows, errs, funcs);
         return;
     case SK::Trait:
@@ -2549,7 +2449,6 @@ void walk_stmt(const Stmt &s, Decls &decl, Borrows &borrows, Errs &errs, FnTable
     case SK::Pub: walk_stmt(*s.body[0], decl, borrows, errs, funcs); return;
     }
 }
-
 
 void unused_in(const Body &body, std::vector<BorrowDiag> &warns) {
     std::vector<std::pair<std::string, int>> declared;
@@ -2572,9 +2471,6 @@ void unused_in(const Body &body, std::vector<BorrowDiag> &warns) {
     }
 }
 
-// A lexer ends a literal at the first `"` outside parentheses, so `"{e["hits"]}"`
-// arrives as a literal piece, a name and another piece. The fingerprint is a
-// piece ending in `{name` or `{name.`: a JSON blob keeps its braces paired.
 bool unclosed_brace(const std::string &s) {
     std::string t;
     for (size_t i = 0; i < s.size();) {
@@ -2647,7 +2543,6 @@ void plus_operands(const Expr *e, std::vector<const Expr *> &out) {
 void cut_body(const Body &body, std::vector<BorrowDiag> &warns);
 void cut_expr(const Expr &e, int line, std::vector<BorrowDiag> &warns);
 
-// The list rule: a call's arguments, a vec's items, a `+`-split literal.
 void cut_list(const std::vector<const Expr *> &items, int line, std::vector<BorrowDiag> &warns) {
     if (cut_string_ops(items)) cut_warn(items, line, warns);
     for (const Expr *x : items) cut_expr(*x, line, warns);
@@ -2689,7 +2584,6 @@ void cut_expr(const Expr &e, int line, std::vector<BorrowDiag> &warns) {
         return;
     }
     case EK::MapLit:
-        // Kids alternate key, value. Only the values are walked.
         for (size_t i = 1; i < e.kids.size(); i += 2) cut_expr(*e.kids[i], line, warns);
         return;
     case EK::StructLit:
@@ -2743,19 +2637,14 @@ void cut_stmt(const Stmt &s, std::vector<BorrowDiag> &warns) {
     if (s.els) cut_stmt(*s.els, warns);
 }
 
-// A statement list can never be the cut-literal shape: a statement's head is a
-// tag, never `rstr`, so the list rule has nothing to fire on there.
 void cut_body(const Body &body, std::vector<BorrowDiag> &warns) {
     for (const Stmt *s : body) cut_stmt(*s, warns);
 }
 
-
 void scan_type_names_expr(const Expr &e, FnTable &funcs);
 
 void scan_type_names_stmt(const Stmt &s, FnTable &funcs) {
-    for (const Expr *e : {s.e1.get(), s.e2.get(), s.e3.get()}) {
-        if (e) scan_type_names_expr(*e, funcs);
-    }
+    each_stmt_expr(s, [&](const Expr &e) { scan_type_names_expr(e, funcs); });
     for (const Param &p : s.params) {
         if (p.def) scan_type_names_expr(*p.def, funcs);
     }
@@ -2768,9 +2657,7 @@ void scan_type_names_stmt(const Stmt &s, FnTable &funcs) {
         }
         for (const auto &b : f.body) scan_type_names_stmt(*b, funcs);
     }
-    for (const auto &b : s.body) scan_type_names_stmt(*b, funcs);
-    for (const auto &b : s.body2) scan_type_names_stmt(*b, funcs);
-    if (s.els) scan_type_names_stmt(*s.els, funcs);
+    each_child_stmt(s, [&](const Stmt &c) { scan_type_names_stmt(c, funcs); });
 }
 
 void scan_type_names_expr(const Expr &e, FnTable &funcs) {
@@ -2855,7 +2742,6 @@ void collect_heads(const std::vector<StmtP> &body, FnTable &funcs) {
     for (const auto &s : body) scan_type_names_stmt(*s, funcs);
 }
 
-// A closure has a body of its own, and a `fn` can be declared in it.
 static void nested_fns_expr(const Expr *e, std::vector<const Stmt *> &out) {
     if (!e) return;
     for (const auto &k : e->kids) nested_fns_expr(k.get(), out);
@@ -2870,8 +2756,7 @@ static void nested_fns_stmt(const Stmt &s, std::vector<const Stmt *> &out) {
     if (s.els) nested_fns_stmt(*s.els, out);
     for (const FnDecl &f : s.fns) nested_fns(f.body, out);
 }
-
-}  // namespace
+}
 
 bool is_builtin_call(const std::string &name) { return BUILTINS.count(name) > 0; }
 
@@ -2880,7 +2765,6 @@ void nested_fns(const std::vector<StmtP> &body, std::vector<const Stmt *> &out) 
         if (sp) nested_fns_stmt(*sp, out);
     }
 }
-
 
 static std::vector<size_t> extern_borrows_indices(const ExternDecl &ext) {
     std::vector<size_t> out;
@@ -2962,12 +2846,6 @@ FnTable pub_sigs(const std::vector<StmtP> &body,
     return out;
 }
 
-
-// A slot of an `extern` declaration: the widths the C emitter can spell, a
-// pointer, a callback, an `extern struct`, or `none`/absent for void. Anything
-// else is refused here, at `check`, so `check` stays the verdict it claims to
-// be: a program whose signature the emitter cannot spell used to pass `check`
-// and die in `build`.
 const std::set<std::string> FFI_SLOTS = {"bool", "i8", "u8", "i16", "u16", "i32", "u32",
                                          "i64", "u64", "usize", "f32", "f64",
                                          "str", "ptr"};
@@ -3095,10 +2973,6 @@ void ffi_signatures(const std::vector<StmtP> &body, Errs &errs) {
                           "` in the variadic tail of extern fn `" + e.name + "` (hint: " +
                           FFI_HINT + ")");
             }
-            // A C scalar is a copy: `move` on one transfers nothing, and the
-            // ownership pass would chase an owned value that has no storage --
-            // `-> move i64` was reported as "leaked owned pointer", a leak that
-            // cannot exist. Refuse the declaration instead of inventing a leak.
             for (const Param &p : e.params) {
                 if (p.mode != Mode::Move || !has_copy_ann(p.ann)) continue;
                 errs.line = line;
@@ -3175,8 +3049,6 @@ BorrowOut borrow_check(const std::vector<StmtP> &body,
             funcs.sigs[node->ext.name] = fn_modes(node->ext.params);
             auto bix = extern_borrows_indices(node->ext);
             if (!bix.empty()) funcs.borrows_ret[node->ext.name] = std::move(bix);
-            // An owned result the declaration already refused must not also
-            // become a phantom leak.
             if (has_copy_ann(node->ext.ret))
                 funcs.scalar_ret.insert(node->ext.name);
             else if (node->ext.owned)
@@ -3205,8 +3077,6 @@ BorrowOut borrow_check(const std::vector<StmtP> &body,
     collect_heads(body, funcs);
     funcs.heads.insert(module_heads.begin(), module_heads.end());
 
-    // A method name the builtin mutators already own cannot be spelled without
-    // `mut self`: the receiver would be written through silently.
     for (const auto &sp : body) {
         const Stmt *node = pub_inner(*sp);
         if (node->k != SK::Impl) continue;
@@ -3268,8 +3138,6 @@ BorrowOut borrow_check(const std::vector<StmtP> &body,
         }
     }
     Borrows borrows;
-    // Top-level statements are not a function, so a fn declared inside one
-    // has no scope a call could resolve in.
     std::vector<const Stmt *> nested;
     for (const auto &sp : body) {
         const Stmt &node = *pub_inner(*sp);
@@ -3283,11 +3151,9 @@ BorrowOut borrow_check(const std::vector<StmtP> &body,
         errs.line = n->line;
         errs.note("fn `" + n->fns[0].name.value_or("") + "` is declared inside a top-level "
                   "statement: declare it at the top level or inside a fn");
-        // The declaration is the error; a call to it is not a second one.
         add_sig(n);
     }
     walk_block(wrap(body), decl, borrows, errs, funcs);
-    // The passes below look a callee up by bare name, whichever fn declares it.
     nested.clear();
     nested_fns(body, nested);
     for (const Stmt *n : nested) add_sig(n);
@@ -3307,19 +3173,10 @@ BorrowOut borrow_check(const std::vector<StmtP> &body,
         }
     }
 
-    // Sharing: reference cycles and writes that escape a `spawn` block.
     for (const BorrowDiag &d : sharing_check(body, funcs.struct_fields)) errs.v.push_back(d);
-    // Channels: a straight-line pipe whose ends do not match cannot finish.
     for (const BorrowDiag &d : session_check(body)) errs.v.push_back(d);
-    // A `par for` is only parallel-safe when its operation and body are pure.
     for (const BorrowDiag &d : parfor_rules(body, funcs)) errs.v.push_back(d);
-    // Plugins: a symbol or a pointer belongs to the library that made it, so a
-    // `lib_close` ends it -- and the literal signature in `call` is compared
-    // with the `extern fn` of the same name instead of being believed.
     for (const BorrowDiag &d : plugin_check(body)) errs.v.push_back(d);
-    // Capability lattice: what each place still allows, joined at every branch.
-    // A line the lexical walk already judged is left alone, so these verdicts
-    // only ever add what a list of live borrows cannot see.
     for (const BorrowDiag &d : cap_verdicts(body, funcs.sigs, funcs.struct_fields, funcs.fn_rets)) {
         bool seen = false;
         for (const BorrowDiag &e : errs.v) {

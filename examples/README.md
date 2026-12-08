@@ -1,17 +1,19 @@
-# Quickstart Examples
+# Examples
 
-Run any file from the repository root after `make -j4`:
+Run from the repository root after `make -j4`: `./bin/brat run examples/NAME.brat`.
 
-| File | Description | Run command |
-|---|---|---|
-| `hello.brat` | Minimal entry point printing a single line | `./bin/brat run examples/hello.brat` |
-| `json_arena.brat` | Parses JSON inside `arena { ... }` and returns a compact summary string | `./bin/brat run examples/json_arena.brat` |
-| `sqlite_kv.brat` | Opens an in-memory SQLite database via `std.sqlite` with `defer` cleanup and runs parameterized queries | `./bin/brat run examples/sqlite_kv.brat` |
-| `parallel_sum.brat` | Computes a deterministic parallel fold with `par for ... reduce(...)` | `./bin/brat run examples/parallel_sum.brat` |
-| `c_ffi_math.brat` + `c_ffi_math.h` | Calls C `hypot` and `fma` from `<math.h>` verified against `c_ffi_math.h` with `--header` | `./bin/brat run examples/c_ffi_math.brat --header examples/c_ffi_math.h` |
-| `sqlite_ffi.brat` | Direct C FFI binding to `libsqlite3` using typed pointers and prepared statements | `./bin/brat run examples/sqlite_ffi.brat` |
-| `code_stats.brat` | CLI source-line counter (`--json`, `--ext`) with string/comment lexing, `arena` promotion, and SHA-256 manifest | `./bin/brat run examples/code_stats.brat -- .` |
-
-64 smaller feature programs live under `lang/examples/` (notably
-`lang/examples/newcomer.brat` and `lang/examples/logstat.brat`), and larger
-programs are in this directory.
+| File | Shows |
+|---|---|
+| `hello.brat` | the smallest program |
+| `word_count.brat` | maps, string methods, `sort_by` |
+| `shapes.brat` | `struct`, `enum`, `trait`, `impl`, `match` |
+| `errors.brat` | `Result`, `?`, `try`/`catch`, `defer` |
+| `closures.brat` | closures that keep state, `map`, `filter`, `fold` |
+| `ownership.brat` | `mut` and `move` parameters |
+| `workers.brat` | `scope`, `spawn`, channels |
+| `parallel_sum.brat` | `par for ... reduce(...)` |
+| `json_arena.brat` | `std.json` and `arena` |
+| `sqlite_kv.brat` | `std.sqlite` with `defer` cleanup |
+| `c_ffi_math.brat` | C calls checked against `c_ffi_math.h`: `--header examples/c_ffi_math.h` |
+| `sqlite_ffi.brat` | typed pointers and prepared statements over `libsqlite3` |
+| `code_stats.brat` | a command-line line counter: `-- .` |

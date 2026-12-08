@@ -1,4 +1,3 @@
-// BRAT compiler and CLI driver (`brat` / `brat-cxx`).
 
 #include <algorithm>
 #include <array>
@@ -39,8 +38,10 @@
 #endif
 #endif
 
+#include "ascii.h"
 #include "ast.h"
 #include "borrow.h"
+#include "builtins.h"
 #include "check.h"
 #include "cli_tools.h"
 #include "driver_common.h"
@@ -109,23 +110,14 @@ std::vector<std::string> split_lines(const std::string &src) {
     return out;
 }
 
-std::string rstrip(const std::string &s) {
+static std::string rstrip(const std::string &s) {
     size_t n = s.size();
     while (n && (s[n - 1] == ' ' || s[n - 1] == '\t' || s[n - 1] == '\r')) n--;
     return s.substr(0, n);
 }
 
-// The same shape as diag.to_human: `file:line: severity: message` over the
-// source line, then the note the message points at. A diagnostic whose line is
-// unknown prints as `file: severity: message`.
-// `check` prints its bill on stdout, where the user asked for it. `cc` must not:
-// stdout is the C, so a refusal has to go to stderr and leave the pipe empty.
 FILE *g_report = stdout;
 
-// A snippet is an aid, not a dump. Generated programs carry lines with tens of
-// thousands of terms, and echoing one verbatim buries the message it belongs to
-// (and can be megabytes). Snippets are clipped cleanly at `kSnippetMax`
-// UTF-8 codepoints.
 static constexpr size_t kSnippetMax = 200;
 
 static size_t utf8_sequence_len(const std::string &text, size_t i) {
@@ -157,10 +149,6 @@ static size_t utf8_sequence_len(const std::string &text, size_t i) {
 }
 
 static std::string clip(const std::string &text) {
-    // `kSnippetMax` counts UTF-8 codepoints. Counting
-    // bytes here both clipped non-ASCII lines at another place and could
-    // split a character, leaving a diagnostic that was not UTF-8 itself.
-    // Invalid input bytes are shown as U+FFFD for the same reason.
     std::string out;
     out.reserve(std::min(text.size(), kSnippetMax * 4));
     size_t chars = 0;
@@ -237,8 +225,7 @@ std::set<std::string> imported_module_heads(const SourceFile &file) {
     return heads;
 }
 
-
-std::set<std::string> exported_fn_names(const SourceFile &sf) {
+static std::set<std::string> exported_fn_names(const SourceFile &sf) {
     std::set<std::string> out;
     for (const auto &n : sf.pub) {
         auto it = sf.functions.find(n);
@@ -247,10 +234,6 @@ std::set<std::string> exported_fn_names(const SourceFile &sf) {
     return out;
 }
 
-// The checkers work on the mangled program, where `area` of module `geo.shape`
-// is `geo__shape__area`. A diagnostic about file `self` spells a function the
-// way the source does, and a private type or a renamed local of that file by
-// the name the file gave it.
 static void spell_source_names(const std::vector<SourceFile> &files, size_t self,
                                std::string &msg) {
     if (msg.find("__") == std::string::npos) return;
@@ -338,8 +321,6 @@ int check_programs(const std::vector<SourceFile> &progs, bool quiet) {
     int bad = 0;
     for (size_t i = 0; i < progs.size(); i++) {
         BorrowOut out = check_sibling_borrows(progs, i);
-        // Quiet on success: `run` is not `check`, and a program that runs must
-        // not print a report first.
         if (!quiet || !out.errs.empty() || !out.warns.empty())
             std::fprintf(g_report, "%s: %d error(s), %d warning(s)\n", progs[i].path.c_str(),
                          static_cast<int>(out.errs.size()), static_cast<int>(out.warns.size()));
@@ -414,18 +395,6 @@ bool executable_on_path(const std::string &name) {
     return false;
 }
 
-
-// Native run caches assume a stable installed system toolchain.
-
-std::string sha256_hex(const std::string &data) {
-    return pkg_io::sha256_hex(data);
-}
-
-bool sha256_file(const std::filesystem::path &path, std::string &digest,
-                 uint64_t &size, std::string &error) {
-    return pkg_io::sha256_file_sized(path, digest, size, error);
-}
-
 std::filesystem::path cache_root() {
     auto try_dir = [](const std::filesystem::path &cand) -> bool {
         std::error_code ec;
@@ -485,7 +454,6 @@ int run_process(const std::vector<std::string> &args, int timeout_ms, bool *time
     return res.exit_code;
 }
 
-
 static bool default_compile_environment(const std::string &compiler);
 
 static std::string compiler_cache_context(const std::string &compiler) {
@@ -506,10 +474,6 @@ static std::string compiler_cache_context(const std::string &compiler) {
     for (char **entry = environment; entry && *entry; ++entry)
         variables.emplace_back(*entry);
     std::sort(variables.begin(), variables.end());
-    // The working directory is part of the context only when the compiler can
-    // be handed a path relative to it: through arguments on its command or
-    // through one of the variables that redirect it. The stock compiler gets
-    // absolute paths alone, so an entry made in one directory serves them all.
     const bool cwd_matters = parts.size() > 1 || !default_compile_environment(compiler);
     std::string material = resolved.string() + "|" + digest + "|";
     if (cwd_matters) material += std::filesystem::current_path().string();
@@ -603,9 +567,7 @@ static bool stmts_have_plugin_call(const std::vector<StmtP> &body);
 
 static bool expr_has_plugin_call(const Expr *e) {
     if (!e) return false;
-    if (e->k == EK::Call &&
-        (e->a == "lib_open" || e->a == "lib_sym" || e->a == "lib_close" || e->a == "call"))
-        return true;
+    if (e->k == EK::Call && is_plugin_call(e->a)) return true;
     for (const auto &k : e->kids)
         if (expr_has_plugin_call(k.get())) return true;
     if (e->fn && stmts_have_plugin_call(e->fn->body)) return true;
@@ -641,9 +603,7 @@ bool has_extern_decls(const std::vector<StmtP> &body) {
 
 static std::string ffi_data_model(const std::string &triple) {
     if (triple.empty()) return "lp64";
-    std::string t;
-    t.reserve(triple.size());
-    for (unsigned char c : triple) t.push_back(static_cast<char>(std::tolower(c)));
+    const std::string t = ascii_lower(triple);
     if (t.find("windows") != std::string::npos || t.find("win32") != std::string::npos ||
         t.find("msvc") != std::string::npos || t.find("mingw") != std::string::npos)
         return "llp64";
@@ -659,7 +619,7 @@ static std::string ffi_data_model(const std::string &triple) {
     return "lp64";
 }
 
-bool is_safe_pkg_ident(std::string_view s) {
+static bool is_safe_pkg_ident(std::string_view s) {
     if (s.empty() || s.size() > 128) return false;
     for (char c : s) {
         const bool ok = (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
@@ -669,7 +629,7 @@ bool is_safe_pkg_ident(std::string_view s) {
     return true;
 }
 
-bool is_safe_flat_filename(std::string_view s) {
+static bool is_safe_flat_filename(std::string_view s) {
     if (s.empty() || s == "." || s == ".." || s.size() > 255) return false;
     for (char c : s) {
         if (c == '/' || c == '\\' || c == '\0' || static_cast<unsigned char>(c) < 32)
@@ -744,7 +704,6 @@ bool module_has_valid_bratbind(const SourceFile &sf, const std::string &target) 
     if (!read_file(bp.string(), raw_bind)) return false;
     return verify_bratbind_bytes(sf, target, raw_bind);
 }
-
 
 bool has_unproven_externs(const std::vector<SourceFile> &files, const std::string &target) {
     for (const auto &sf : files) {
@@ -863,7 +822,7 @@ std::string build_ffi_contract_c(const std::vector<SourceFile> &files,
     const int ptr_bits = (model == "ilp32") ? 32 : 64;
     const int long_bits = (model == "lp64") ? 64 : 32;
     std::string tl = triple;
-    for (char &ch : tl) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    tl = ascii_lower(tl);
     const bool i386_sysv =
         (model == "ilp32") &&
         (tl.rfind("i386", 0) == 0 || tl.rfind("i486", 0) == 0 ||
@@ -1086,7 +1045,6 @@ std::string build_ffi_contract_c(const std::vector<SourceFile> &files,
     return out;
 }
 
-
 static bool collect_vendored_c_objects(const std::vector<SourceFile> &files,
                                        const std::string &compiler,
                                        bool zig,
@@ -1304,7 +1262,6 @@ static bool collect_vendored_c_objects(const std::vector<SourceFile> &files,
                 std::vector<std::string> command = cc_parts;
                 if (zig) command.push_back("cc");
                 command.insert(command.end(), flags.begin(), flags.end());
-                // Assembler includes are not expanded by the C preprocessor.
                 const auto &input = preprocessed.find(".incbin") == std::string::npos ? snapshot : cpath;
                 command.insert(command.end(), {"-c", input.string(), "-o", temporary.string()});
                 if (run_process(command, cc_timeout_ms, &timed_out) != 0) {
@@ -1337,7 +1294,7 @@ static bool collect_vendored_c_objects(const std::vector<SourceFile> &files,
 std::string platform_kind(const std::string &target) {
     if (!target.empty()) {
         std::string t = target;
-        for (char &ch : t) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        t = ascii_lower(t);
         if (t.find("windows") != std::string::npos || t.find("win32") != std::string::npos ||
             t.find("msvc") != std::string::npos || t.find("mingw") != std::string::npos)
             return "windows";
@@ -1403,7 +1360,7 @@ static void maybe_append_crt_pch(const std::string &compiler,
     }
 
     std::string fname = resolved.filename().string();
-    for (char &ch : fname) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+    fname = ascii_lower(fname);
     bool is_clang = fname.find("clang") != std::string::npos;
     bool is_gcc = !is_clang && fname.find("gcc") != std::string::npos;
 #if defined(__APPLE__)
@@ -1422,7 +1379,7 @@ static void maybe_append_crt_pch(const std::string &compiler,
 
     const std::string needle = "#include \"crt.h\"";
     const size_t inc_pos = emitted_c.find(needle);
-    if (inc_pos == std::string::npos || inc_pos > 512) return;
+    if (inc_pos > 512) return;
     const std::string prelude = emitted_c.substr(0, inc_pos);
 
     const auto crt_file = engine / "crt.h";
@@ -1446,9 +1403,6 @@ static void maybe_append_crt_pch(const std::string &compiler,
     if (memory_limit)
         pch_flags.push_back("-DBRAT_MEM_BYTES=" + std::to_string(memory_limit));
 
-    // The header is named by its path because clang records that path in the
-    // precompiled file and refuses it once the header is gone: a second copy
-    // of the same runtime gets its own entry.
     std::string mat = "pch3|" + resolved.string() + "|" + cc_digest + "|" + crt_digest + "|" +
                       crt_file.generic_string() + "|" + prelude;
     for (const auto &fl : pch_flags) mat += "|" + fl;
@@ -1477,10 +1431,6 @@ static void maybe_append_crt_pch(const std::string &compiler,
     const std::string pid_tag = std::to_string(static_cast<unsigned long>(getpid()));
 #endif
 
-    // 2-hit cache admission: avoid paying a separate `cc -x c-header` invocation
-    // on one-off subsystem combinations (such as a single all-stdlib bundle build).
-    // First compile records `.seen`; the second and all subsequent builds with the
-    // same prelude build and reuse the precompiled header.
     if (!std::filesystem::is_regular_file(pch_path, ec) &&
         !std::filesystem::is_regular_file(seen_path, ec)) {
         std::ofstream marker(seen_path, std::ios::binary | std::ios::trunc);
@@ -1614,8 +1564,6 @@ static int build_one(const char *arg0, const std::string &file,
     std::string emitted_c;
     try {
         const std::string root_path = set.files.empty() ? file : set.files[0].path;
-        // A shared library is its exported symbols: an `export fn` that cannot
-        // have one is an error there, and an ordinary function in a program.
         std::vector<std::string> no_c_symbol;
         std::string c = codegen::emit_program(set.flat, dir_of(file), opt, nullptr, target,
                                               trace_lines, debug_info, root_path,
@@ -1630,7 +1578,7 @@ static int build_one(const char *arg0, const std::string &file,
             (!link_flags.empty() ||
              c.find("vlib_open(") != std::string::npos ||
              c.find("vhttps_req(") != std::string::npos ||
-             c.find("vhttps_request_raw(") != std::string::npos ||
+             c.find("vhttps_request_raw") != std::string::npos ||
              c.find("vsql_open(") != std::string::npos))
             static_link = false;
         const std::string contract_snippet = build_ffi_contract_c(set.files, set.flat, target, ffi_header, ffi_objects);
@@ -1677,7 +1625,6 @@ static int build_one(const char *arg0, const std::string &file,
         args.push_back("-shared");
         if (pkind != "windows") args.push_back("-fPIC");
     }
-    // Pass `-fwrapv` so signed i64 overflow has defined two's-complement semantics.
     args.insert(args.end(), {"-std=gnu11", "-O2", "-fwrapv", "-I", engine.string()});
     if (debug_info) args.push_back("-g");
     if (!debug_info && !zig && target.empty() && link_flags.empty()) {
@@ -1693,8 +1640,6 @@ static int build_one(const char *arg0, const std::string &file,
     for (const std::string &lib : libs) {
         args.push_back(format_link_lib(lib, pkind));
     }
-    // `--link -lcudart`: the flags a library needs that a name cannot express
-    // (`-L`, `-Wl,-rpath,...`, `-lcudart` beside a `.so` with no `lib` prefix).
     for (const std::string &flag : link_flags) args.push_back(flag);
 
      const int cc_timeout_ms = main_cc_timeout_ms();
@@ -1727,8 +1672,6 @@ static int build_one(const char *arg0, const std::string &file,
     return 0;
 }
 
-
-// Compile once into the cache, then exec. Returns only on failure.
 static int run_one(const char *arg0, const std::string &file, int opt,
                    uint64_t memory_limit, char **pass_argv, bool unsafe_ffi = false,
                    bool trace_lines = false,
@@ -1852,8 +1795,6 @@ static int run_one(const char *arg0, const std::string &file, int opt,
         pass_argv[0] = const_cast<char *>(binary_path.c_str());
         std::fflush(stdout);
         execv(pass_argv[0], pass_argv);
-        // A cached binary that cannot exec is a broken entry: fall through and
-        // rebuild it rather than failing.
     }
 #endif
 
@@ -1954,10 +1895,6 @@ bool parse_memory(const std::string &input, uint64_t &value) {
     return true;
 }
 
-// Parse, ownership, and type diagnostics share one line format:
-//
-//     file:line: error: message at line N
-//       | <the source line, right-stripped>
 void print_parse_error(const std::string &path, const ParseError &e) {
     std::fprintf(stderr, "%s:%u: error: %s at line %u\n", path.c_str(), e.line, e.what(), e.line);
     std::string src;
@@ -2015,8 +1952,6 @@ static void lex_one(const std::string &path, int &bad) {
     }
 }
 
-// `cc` takes flags; the other commands take only files, so a flag there is a
-// file that does not exist and is reported as one.
 struct CcFlags {
     int opt = 0;
     bool why = false;
@@ -2057,8 +1992,6 @@ static bool parse_cc(int argc, char **argv, CcFlags &f) {
             f.files.push_back(a);
         }
     }
-    // `--why-opt` is the report of the pass, so asking for it at -O0 asks for
-    // the proof of something that was not done.
     if (f.why && level_seen && level0) {
         std::fprintf(stderr, "brat-cxx: --why-opt needs -O1, not -O0\n");
         return false;
@@ -2070,8 +2003,6 @@ static bool parse_cc(int argc, char **argv, CcFlags &f) {
     return true;
 }
 
-// A flag the subcommand does not know is a usage error, never a file name: the
-// answer to `brat-cxx flat --json prog.brat` used to be `cannot read --json`.
 static bool reject_flags(int argc, char **argv, const char *cmd, int first = 2) {
     for (int i = first; i < argc; i++) {
         const std::string a = argv[i];
@@ -2083,11 +2014,6 @@ static bool reject_flags(int argc, char **argv, const char *cmd, int first = 2) 
     return true;
 }
 
-// The gate `brat emit-c` already had: the ownership pass over one file with the
-// signatures of its siblings, printing the errors to `g_report`. Emitted C skips
-// every check `brat build` applies, so a program the checker rejects is refused
-// before any code is written -- which is what makes "same diagnostics" true for
-// `cc` and not only for `check`.
 std::size_t ownership_errors(const std::vector<SourceFile> &files, std::size_t i) {
     BorrowOut out = check_sibling_borrows(files, i);
     report(files[i].path, files[i].src, out.errs, "error");
@@ -2131,7 +2057,6 @@ void print_cli_usage(FILE *out) {
                  "       brat bundle OUTPUT_DIR\n"
                  "       brat mcp\n");
 }
-
 
 int brat_cli_main(int argc, char **argv) {
     if (argc >= 1 && argv[0]) {
@@ -2410,10 +2335,6 @@ int brat_cli_main(int argc, char **argv) {
                     for (const auto &lib : codegen::extern_libs(set.flat))
                         std::printf("%s\n", lib.c_str());
                 } else {
-                    // A fresh load: `flatten` splices module bodies into `set.flat`
-                    // and leaves a `pub` statement's first child null, so the gate
-                    // runs on the tree the parser produced, exactly as `check` does
-                    // (it loads the file a second time for the same reason).
                     std::size_t nerr = 0;
                     if (flags.no_check) {
                         ModuleSet fresh = load_modules(file);
@@ -2435,7 +2356,7 @@ int brat_cli_main(int argc, char **argv) {
                         g_report = stderr;
                         for (std::size_t fi = 0; fi < fresh.files.size(); ++fi) {
                             nerr += ownership_errors(fresh.files, fi);
-                            nerr += type_errors(fresh.files, fi, /*arena_only=*/true);
+                            nerr += type_errors(fresh.files, fi, true);
                         }
                         g_report = stdout;
                     }
@@ -2458,8 +2379,6 @@ int brat_cli_main(int argc, char **argv) {
                     if (flags.no_check)
                         text = "/* BRAT: UNVERIFIED -- ownership not checked */\n" + text;
                     std::fwrite(text.data(), 1, text.size(), stdout);
-                    // stderr, so stdout stays the C and a diff of two runs at the
-                    // same level still compares the emitted program alone.
                     if (flags.why)
                         for (const auto &p : proofs) std::fprintf(stderr, "%s", p.text.c_str());
                 }
@@ -2514,7 +2433,6 @@ int brat_cli_main(int argc, char **argv) {
 
     return check_programs(progs) ? 1 : 0;
 }
-
 
 int main(int argc, char **argv) {
     return brat_cli_main(argc, argv);

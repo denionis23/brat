@@ -1,4 +1,3 @@
-// CLI subcommands: fmt, doc, test, new, explain, check --json, emit-c, dist, ffi.
 
 #include <algorithm>
 #include <array>
@@ -41,6 +40,7 @@
 #endif
 #endif
 
+#include "ascii.h"
 #include "ast.h"
 #include "borrow.h"
 #include "check.h"
@@ -49,6 +49,7 @@
 #include "driver_common.h"
 #include "driver_pkg.h"
 #include "driver_tools.h"
+#include "builtins.h"
 #include "emit.h"
 #include "ffi_native.h"
 #include "ir.h"
@@ -195,13 +196,6 @@ int cmd_check_json(const std::vector<std::string> &files) {
         }
     }
     return rc;
-}
-
-static std::string trim_ws(std::string_view s) {
-    size_t b = 0, e = s.size();
-    while (b < e && std::isspace(static_cast<unsigned char>(s[b]))) ++b;
-    while (e > b && std::isspace(static_cast<unsigned char>(s[e - 1]))) --e;
-    return std::string(s.substr(b, e - b));
 }
 
 int cmd_fmt(int argc, char **argv) {
@@ -365,7 +359,7 @@ int cmd_explain(int argc, char **argv) {
     }
     int rc = 0;
     for (size_t i = 0; i < codes.size(); ++i) {
-        std::string key = trim_ws(codes[i]);
+        std::string key = trim_type_ann(codes[i]);
         for (char &c : key) c = static_cast<char>(std::toupper(static_cast<unsigned char>(c)));
         const ExplainEntry *e = find_explain_entry(key);
         if (!e) {
@@ -581,7 +575,7 @@ Ok/Err, and vec/map -- the pieces every BRAT program reuses.
 Run:   brat run __NAME__/main.brat
 Check: brat check __NAME__/main.brat
 Build: brat build __NAME__/main.brat
-Next:  lang/examples/ has ~70 working programs, lang/spec/SPEC.md is the law.
+Next:  examples/ has programs to start from, lang/spec/SPEC.md is the law.
 )MD";
 
     std::string name;
@@ -626,7 +620,7 @@ Next:  lang/examples/ has ~70 working programs, lang/spec/SPEC.md is the law.
     for (unsigned char ch : name) {
         if (ch < 0x20 || ch == 0x7f) { has_ctrl = true; break; }
     }
-    if (name.empty() || has_ctrl || name != trim_ws(name) || name == "." || name == ".." ||
+    if (name.empty() || has_ctrl || name != trim_type_ann(name) || name == "." || name == ".." ||
         name[0] == '-' || name[0] == '.' ||
         name.find_first_of("/\\:*?\"<>|") != std::string::npos) {
         std::fprintf(stderr, "brat new: bad project name '%s'\n", name.c_str());
@@ -675,9 +669,9 @@ static std::string leading_doc_comment(const std::vector<std::string> &lines, in
     if (one_based_line <= 1 || static_cast<size_t>(one_based_line) > lines.size() + 1) return "";
     std::vector<std::string> rev;
     for (int idx = one_based_line - 2; idx >= 0; --idx) {
-        const std::string raw = trim_ws(lines[static_cast<size_t>(idx)]);
-        if (raw.rfind("///", 0) == 0) rev.push_back(trim_ws(raw.substr(3)));
-        else if (raw.rfind("//", 0) == 0) rev.push_back(trim_ws(raw.substr(2)));
+        const std::string raw = trim_type_ann(lines[static_cast<size_t>(idx)]);
+        if (raw.rfind("///", 0) == 0) rev.push_back(trim_type_ann(raw.substr(3)));
+        else if (raw.rfind("//", 0) == 0) rev.push_back(trim_type_ann(raw.substr(2)));
         else break;
     }
     std::reverse(rev.begin(), rev.end());
@@ -686,7 +680,7 @@ static std::string leading_doc_comment(const std::vector<std::string> &lines, in
         if (i) joined.push_back('\n');
         joined += rev[i];
     }
-    return trim_ws(joined);
+    return trim_type_ann(joined);
 }
 
 static std::vector<std::string> collect_brat_files(const std::vector<std::string> &inputs,
@@ -1298,7 +1292,7 @@ int cmd_emit_c(int argc, char **argv) {
             std::size_t nerr = 0;
             for (std::size_t fi = 0; fi < fresh.files.size(); ++fi) {
                 nerr += ownership_errors(fresh.files, fi);
-                nerr += type_errors(fresh.files, fi, /*arena_only=*/true);
+                nerr += type_errors(fresh.files, fi, true);
             }
             if (nerr != 0) {
                 std::fprintf(stderr,
@@ -1367,7 +1361,6 @@ int cmd_emit_c(int argc, char **argv) {
         return 1;
     }
 }
-
 
 static bool safe_dist_target(const std::string &target) {
     if (target.empty() || target == "." || target == "..") return false;
@@ -1652,7 +1645,7 @@ int cmd_dist(int argc, char **argv) {
         while (at <= target_arg.size()) {
             const size_t comma = target_arg.find(',', at);
             const size_t end = comma == std::string::npos ? target_arg.size() : comma;
-            const std::string target = trim_ws(std::string_view(target_arg).substr(at, end - at));
+            const std::string target = trim_type_ann(std::string_view(target_arg).substr(at, end - at));
             if (!target.empty()) targets.push_back(target);
             if (comma == std::string::npos) break;
             at = comma + 1;
@@ -1716,15 +1709,12 @@ int cmd_dist(int argc, char **argv) {
             flatten(set, true);
             source_has_libs = !codegen::extern_libs(set.flat).empty();
         } catch (const std::exception &) {
-            // The build path reports load and parse failures with its normal diagnostics.
         }
 
         std::string name = stem;
         if (!target.empty()) name += "-" + target;
         const std::string pkind = platform_kind(target);
-        std::string lower_target = target;
-        std::transform(lower_target.begin(), lower_target.end(), lower_target.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const std::string lower_target = ascii_lower(target);
         if (shared) name += pkind == "macos" ? ".dylib" : (pkind == "windows" ? ".dll" : ".so");
         else if (!target.empty() && lower_target.find("windows") != std::string::npos) name += ".exe";
         const std::filesystem::path artifact_path = out_dir / name;

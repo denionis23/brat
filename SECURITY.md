@@ -43,7 +43,9 @@ container or sandbox (`rlimit`, cgroups, mount namespaces, seccomp).
    IPv4-embedded IPv6 addresses. Default `env_get` filtering uses a denylist of
    common secret variable names; set `BRAT_ENV_DENY_ALL=1` or `BRAT_ENV_ALLOW`
    explicitly for sensitive environments. Subprocess execution (`proc_run`) is
-   disabled unless `BRAT_EXEC=1` or `BRAT_EXEC_ALLOW` is set. `brat-cxx mcp`
+   disabled unless `BRAT_EXEC=1` or `BRAT_EXEC_ALLOW` is set. When `BRAT_EXEC_ALLOW`
+   is set only the listed commands run, and every child sees only the variables
+   `env_get` would show. `brat-cxx mcp`
    (2 MiB tool output cap) bounds protocol payloads, and `BRAT_CC_TIMEOUT_MS` (default 120,000 ms) bounds child
    C compiler calls.
 

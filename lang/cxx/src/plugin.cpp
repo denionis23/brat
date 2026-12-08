@@ -1,5 +1,7 @@
 #include "plugin.h"
 
+#include "ffi_cdecl.h"
+
 #include <algorithm>
 #include <cctype>
 #include <functional>
@@ -9,10 +11,13 @@
 #include <vector>
 
 namespace {
-
 using View = StmtView;
 constexpr View (*view)(const std::vector<StmtP> &) = &stmt_view;
 constexpr View (*else_of)(const Stmt &) = &stmt_else_of;
+
+using native_ffi::norm_slot;
+using native_ffi::parse_call_sig;
+using native_ffi::split_slots;
 
 const std::string kOpen = "lib_open";
 const std::string kSym = "lib_sym";
@@ -137,34 +142,6 @@ std::string cb_close_retained(const std::string &lib, const std::string &cb, int
            std::to_string(line) + " declares `thread(any)` and may outlive `lib_close`";
 }
 
-std::string norm_slot(const std::string &raw) {
-    std::string s;
-    for (unsigned char c : raw)
-        if (!std::isspace(c)) s.push_back(static_cast<char>(c));
-    if (s == "ownptr" || s == "moveptr") return "own ptr";
-    if (s == "outptr") return "out ptr";
-    if (s == "&ptr" || s == "refptr") return "&ptr";
-    return s;
-}
-
-std::vector<std::string> split_top_commas(const std::string &text) {
-    std::vector<std::string> out;
-    int depth = 0;
-    size_t start = 0;
-    for (size_t i = 0; i < text.size(); i++) {
-        if (text[i] == '(') depth++;
-        else if (text[i] == ')') depth--;
-        else if (text[i] == ',' && depth == 0) {
-            std::string piece = norm_slot(text.substr(start, i - start));
-            if (!piece.empty()) out.push_back(std::move(piece));
-            start = i + 1;
-        }
-    }
-    std::string tail = norm_slot(text.substr(start));
-    if (!tail.empty()) out.push_back(std::move(tail));
-    return out;
-}
-
 struct CbSlot {
     std::vector<std::string> params;
     std::string ret;
@@ -203,7 +180,7 @@ std::optional<CbSlot> parse_cb_slot(const std::string &slot) {
     const std::string ret = s.substr(arrow + 3);
     if (ret.empty()) return std::nullopt;
     CbSlot res;
-    if (!inner.empty()) res.params = split_top_commas(inner);
+    if (!inner.empty()) res.params = split_slots(inner);
     res.ret = ret;
     for (const auto &c : found) res.contracts.insert(c);
     return res;
@@ -230,36 +207,6 @@ std::string c_ret(const std::optional<std::string> &ann) {
     return ann && !ann->empty() ? c_type_str(*ann) : "none";
 }
 
-struct ParsedSig {
-    std::string ret;
-    std::vector<std::string> params;
-};
-
-std::optional<ParsedSig> parse_sig(const std::string &text) {
-    size_t lo = 0, hi = text.size();
-    while (lo < hi && std::isspace(static_cast<unsigned char>(text[lo]))) lo++;
-    while (hi > lo && std::isspace(static_cast<unsigned char>(text[hi - 1]))) hi--;
-    const std::string raw = text.substr(lo, hi - lo);
-    const size_t open = raw.find('(');
-    if (open == 0 || open == std::string::npos || raw.empty() || raw.back() != ')')
-        return std::nullopt;
-    int depth = 0;
-    for (size_t i = open; i < raw.size(); i++) {
-        if (raw[i] == '(') depth++;
-        else if (raw[i] == ')') {
-            depth--;
-            if (depth == 0 && i + 1 != raw.size()) return std::nullopt;
-        }
-    }
-    if (depth != 0) return std::nullopt;
-    ParsedSig s;
-    s.ret = norm_slot(raw.substr(0, open));
-    if (s.ret.empty()) return std::nullopt;
-    const std::string rest = raw.substr(open + 1, raw.size() - open - 2);
-    s.params = split_top_commas(rest);
-    return s;
-}
-
 struct Declared {
     std::vector<std::string> params;
     std::string ret;
@@ -276,10 +223,10 @@ struct FnEntry {
 
 struct State {
     int next_id = 0;
-    std::map<std::string, int> handle;         // binding -> library id
-    std::map<int, int> closed;                 // library id -> line of the close
-    std::map<std::string, int> tied;           // binding -> library id
-    std::map<std::string, std::string> sym;    // binding -> declared name
+    std::map<std::string, int> handle;
+    std::map<int, int> closed;
+    std::map<std::string, int> tied;
+    std::map<std::string, std::string> sym;
     std::set<std::string> muts;
     std::map<std::string, int> owned_ptr;
     std::map<std::string, int> moved;
@@ -458,7 +405,7 @@ void bind_var(const std::string &name, const Expr *expr, State &st, int line) {
     }
     if (callee == kCall && args.size() >= 2) {
         if (!args[1] || args[1]->k != EK::Str) return;
-        auto sig = parse_sig(args[1]->a);
+        auto sig = parse_call_sig(args[1]->a);
         if (sig && (sig->ret == "ptr" || sig->ret == "own ptr")) {
             if (is_var(args[0].get())) {
                 auto t = st.tied.find(args[0]->a);
@@ -548,7 +495,7 @@ std::set<size_t> plugin_call(const std::vector<ExprP> &args,
         }
     }
     if (!args[1] || args[1]->k != EK::Str) return handled;
-    auto sig = parse_sig(args[1]->a);
+    auto sig = parse_call_sig(args[1]->a);
     if (!sig) return handled;
     std::string sym_name;
     if (!sym_var.empty()) {
@@ -765,11 +712,6 @@ void merge_into(State &dst, const State &a, const State &b) {
     }
 }
 
-void body_check(const View &body, const std::map<std::string, Declared> &decls,
-                const std::map<std::string, FnEntry> &fns,
-                const std::set<std::string> &globals,
-                std::vector<BorrowDiag> &out, State &st, int hint);
-
 void check_two_arms(const View &av, const View &bv,
                     const std::map<std::string, Declared> &decls,
                     const std::map<std::string, FnEntry> &fns,
@@ -853,7 +795,7 @@ void body_check(const View &body, const std::map<std::string, Declared> &decls,
             if (s->e1 && s->e1->k == EK::Call && s->e1->a == kCall &&
                 s->e1->kids.size() >= 2 && s->e1->kids[1] &&
                 s->e1->kids[1]->k == EK::Str) {
-                auto ps = parse_sig(s->e1->kids[1]->a);
+                auto ps = parse_call_sig(s->e1->kids[1]->a);
                 if (ps && ps->ret == "own ptr")
                     out.push_back(BorrowDiag{line, kOwnDrop, std::nullopt});
             }
@@ -910,8 +852,7 @@ const Stmt *inner(const Stmt &s) {
     while (p->k == SK::Pub && !p->body.empty()) p = p->body[0].get();
     return p;
 }
-
-}  // namespace
+}
 
 std::vector<BorrowDiag> plugin_check(const std::vector<StmtP> &body) {
     std::vector<BorrowDiag> out;
@@ -980,7 +921,7 @@ std::vector<BorrowDiag> plugin_check(const std::vector<StmtP> &body) {
             }
         };
     collect_top(body);
-    bodies.push_back({top, {}});   // a script is one body, like `main`
+    bodies.push_back({top, {}});
     for (const auto &entry : bodies) {
         State st;
         st.muts = entry.second;

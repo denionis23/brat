@@ -1,8 +1,7 @@
-// Gradual static type checker over parsed ASTs: checks typed bindings,
-// function signatures, struct/trait rules, and `arena` escape boundaries.
 #include "check.h"
 
 #include "builtins.h"
+#include "ffi_cdecl.h"
 
 #include <algorithm>
 #include <cctype>
@@ -11,7 +10,6 @@
 #include <string>
 #include <utility>
 #include <vector>
-
 
 bool Ty::struct_has(const std::string &f, Ty *out) const {
     for (const auto &field : fields) {
@@ -22,7 +20,6 @@ bool Ty::struct_has(const std::string &f, Ty *out) const {
     }
     return false;
 }
-
 
 static bool field_of(const std::vector<TyField> &fields, const std::string &name, Ty *out) {
     for (const auto &field : fields) {
@@ -52,11 +49,10 @@ bool Ty::operator==(const Ty &o) const {
     case Vec:
     case Option: return *inner == *o.inner;
     case Result: return *inner == *o.inner && *inner2 == *o.inner2;
-    // Two structs are the same when their layouts are, and a declared name
-    // makes the claim checkable even before the fields are in the table.
     case Struct: return (text.empty() || o.text.empty() || text == o.text) &&
                         same_fields(fields, o.fields);
     case Enum:
+    case Var:
     case Other: return text == o.text;
     default: return true;
     }
@@ -73,11 +69,35 @@ struct EnumInfo {
     std::map<std::string, EnumVariantInfo> variants;
 };
 
-// The declared `extern struct`, native `struct`, and `enum` tables.
 static std::map<std::string, std::map<std::string, Ty>> *g_structs = nullptr;
 static std::set<std::string> *g_unions = nullptr;
 static std::set<std::string> *g_native_structs = nullptr;
 static std::map<std::string, EnumInfo> *g_enums = nullptr;
+
+static const EnumInfo *find_enum(const Ty &t) {
+    if (t.k != Ty::Enum || !g_enums) return nullptr;
+    const auto it = g_enums->find(t.text);
+    return it == g_enums->end() ? nullptr : &it->second;
+}
+
+static std::optional<Ty> enum_payload(const Ty &t) {
+    const EnumInfo *ei = find_enum(t);
+    if (!ei) return std::nullopt;
+    for (const char *tag : {"ok", "some"}) {
+        const auto v = ei->variants.find(tag);
+        if (v != ei->variants.end() && v->second.field_tys.size() == 1) return v->second.field_tys[0];
+    }
+    return std::nullopt;
+}
+
+static std::optional<Ty> wrapper_payload(const Ty &t) {
+    if (t.k == Ty::Option || t.k == Ty::Result) return *t.inner;
+    const EnumInfo *ei = find_enum(t);
+    if (!ei) return std::nullopt;
+    for (const char *tag : {"ok", "err", "some", "none"})
+        if (ei->variants.contains(tag)) return enum_payload(t).value_or(Ty::dyn());
+    return std::nullopt;
+}
 
 struct ScopedTypeTables {
     std::map<std::string, std::map<std::string, Ty>> *prev_structs;
@@ -115,7 +135,8 @@ std::string type_name(const Ty &t) {
         return (t.inner->k == Ty::Dyn && t.inner2->k == Ty::Dyn)
                    ? "Result"
                    : "Result[" + type_name(*t.inner) + ", " + type_name(*t.inner2) + "]";
-    case Ty::Enum: return t.text;
+    case Ty::Enum:
+    case Ty::Var: return t.text;
     case Ty::Struct:
         if (!t.text.empty() && g_native_structs && g_native_structs->count(t.text))
             return t.text;
@@ -280,14 +301,9 @@ static Ty word_type(const std::string &w) {
         return t;
     }
     if (g_enums && g_enums->count(w)) return Ty::enm(w);
-    // A name this pass does not know is kept as written, not erased: two
-    // different `ptr[T]` must not compare equal by accident.
     if (!w.empty()) return Ty::other(w);
     return Ty::dyn();
 }
-
-std::optional<std::pair<std::vector<std::string>, std::string>>
-callback_signature(const std::string &text);
 
 static int cb_arity(const std::string &ann) {
     auto parsed = callback_signature(ann);
@@ -356,7 +372,10 @@ callback_signature(const std::string &text) {
                               suffix.substr(ret_first, ret_last - ret_first + 1));
 }
 
-static Ty ann_type(const std::string &a) {
+using TyVars = std::vector<std::string>;
+
+static Ty ann_type(const std::string &a, const TyVars &tv = {}) {
+    if (std::ranges::find(tv, a) != tv.end()) return Ty::var(a);
     if (a.rfind("fn", 0) == 0) return Ty::cb(cb_arity(a), a);
     if (a == "i8" || a == "u8" || a == "i16" || a == "u16" || a == "i32" || a == "u32" ||
         a == "i64" || a == "u64" || a == "usize" || a == "isize")
@@ -374,19 +393,19 @@ static Ty ann_type(const std::string &a) {
     if (a == "slice") return Ty::wrap(Ty::Slice, Ty::dyn());
     if (a.rfind("vec[", 0) == 0 && a.back() == ']') {
         std::string inner = a.substr(4, a.size() - 5);
-        return Ty::wrap(Ty::Vec, inner.empty() ? Ty::dyn() : ann_type(inner));
+        return Ty::wrap(Ty::Vec, inner.empty() ? Ty::dyn() : ann_type(inner, tv));
     }
     if (a == "vec") return Ty::wrap(Ty::Vec, Ty::dyn());
     if (a == "Option") return Ty::option(Ty::dyn());
     if (a.rfind("Option[", 0) == 0 && a.back() == ']') {
         std::string inner = a.substr(7, a.size() - 8);
-        return Ty::option(inner.empty() ? Ty::dyn() : ann_type(inner));
+        return Ty::option(inner.empty() ? Ty::dyn() : ann_type(inner, tv));
     }
     if (a == "Result") return Ty::result(Ty::dyn(), Ty::dyn());
     if (a.rfind("Result[", 0) == 0 && a.back() == ']') {
         auto parts = split_type_list(a.substr(7, a.size() - 8));
-        Ty ok = parts.size() >= 1 ? ann_type(parts[0]) : Ty::dyn();
-        Ty err = parts.size() >= 2 ? ann_type(parts[1]) : Ty::dyn();
+        Ty ok = parts.size() >= 1 ? ann_type(parts[0], tv) : Ty::dyn();
+        Ty err = parts.size() >= 2 ? ann_type(parts[1], tv) : Ty::dyn();
         return Ty::result(std::move(ok), std::move(err));
     }
     if (a == "map" || a.rfind("map[", 0) == 0) return Ty::of(Ty::Map);
@@ -395,7 +414,7 @@ static Ty ann_type(const std::string &a) {
         std::string cnt = a.substr(lb + 1, a.size() - lb - 2);
         bool all_dig = !cnt.empty();
         for (char ch : cnt) if (!std::isdigit(static_cast<unsigned char>(ch))) all_dig = false;
-        if (!elem.empty() && all_dig) return Ty::wrap(Ty::Vec, ann_type(elem));
+        if (!elem.empty() && all_dig) return Ty::wrap(Ty::Vec, ann_type(elem, tv));
     }
     if (g_unions && g_unions->count(a)) return word_type(a);
     if (g_native_structs && g_native_structs->count(a)) return word_type(a);
@@ -403,10 +422,31 @@ static Ty ann_type(const std::string &a) {
     return Ty::dyn();
 }
 
-static Ty ann_type(const std::optional<std::string> &a) {
-    return a ? ann_type(*a) : Ty::dyn();
+static Ty ann_type(const std::optional<std::string> &a, const TyVars &tv = {}) {
+    return a ? ann_type(*a, tv) : Ty::dyn();
 }
 
+static void bind_tyvars(const Ty &want, const Ty &got, std::map<std::string, Ty> &bound) {
+    if (got.k == Ty::Dyn || got.k == Ty::Tag || got.k == Ty::None) return;
+    if (want.k == Ty::Var) {
+        bound.emplace(want.text, got);
+    } else if (want.k == got.k && want.inner) {
+        bind_tyvars(*want.inner, *got.inner, bound);
+        if (want.inner2) bind_tyvars(*want.inner2, *got.inner2, bound);
+    }
+}
+
+static Ty subst_tyvars(const Ty &t, const std::map<std::string, Ty> &bound) {
+    if (t.k == Ty::Var) {
+        auto it = bound.find(t.text);
+        return it == bound.end() ? Ty::dyn() : it->second;
+    }
+    if (!t.inner) return t;
+    Ty r = t;
+    r.inner = std::make_shared<const Ty>(subst_tyvars(*t.inner, bound));
+    if (t.inner2) r.inner2 = std::make_shared<const Ty>(subst_tyvars(*t.inner2, bound));
+    return r;
+}
 
 static void mentions(const Expr &e, std::set<std::string> &acc);
 
@@ -425,12 +465,8 @@ static void mentions_str(const std::string &s, std::set<std::string> &acc) {
 static void mentions(const std::vector<StmtP> &v, std::set<std::string> &acc);
 
 static void mentions(const Stmt &s, std::set<std::string> &acc) {
-    if (s.e1) mentions(*s.e1, acc);
-    if (s.e2) mentions(*s.e2, acc);
-    if (s.e3) mentions(*s.e3, acc);
-    mentions(s.body, acc);
-    mentions(s.body2, acc);
-    if (s.els) mentions(*s.els, acc);
+    each_stmt_expr(s, [&](const Expr &e) { mentions(e, acc); });
+    each_child_stmt(s, [&](const Stmt &c) { mentions(c, acc); });
     for (const auto &fd : s.fns) mentions(fd.body, acc);
 }
 
@@ -439,7 +475,7 @@ static void mentions(const std::vector<StmtP> &v, std::set<std::string> &acc) {
 }
 
 static void mentions(const Expr &e, std::set<std::string> &acc) {
-    if (e.k == EK::Call && e.a == "own") return;   // `own` reads nothing: it copies
+    if (e.k == EK::Call && e.a == "own") return;
     if (e.k == EK::Var) acc.insert(e.a);
     if (e.k == EK::Str || e.k == EK::RStr) mentions_str(e.a, acc);
     if ((e.k == EK::Closure || e.k == EK::ParFor) && e.fn) mentions(e.fn->body, acc);
@@ -474,7 +510,6 @@ static bool has_node(const Expr &e, EK kind) {
     return false;
 }
 
-// `if true { $arena_enter(); defer $arena_leave(); ... }` from parse_arena.
 static bool is_arena_block(const Stmt &s) {
     if (s.k != SK::If || !s.e1 || s.e1->k != EK::Bool || !s.e1->flag) return false;
     if (s.body.empty()) return false;
@@ -512,7 +547,6 @@ static bool contains_arena_stmts(const std::vector<StmtP> &stmts) {
     return false;
 }
 
-
 static Ty fn_ret(const Stmt &s) {
     if (s.k == SK::Extern) return ann_type(s.ext.ret);
     if (!s.fns.empty()) return ann_type(s.fns[0].ret);
@@ -528,7 +562,6 @@ static bool is_fn_like(const Stmt &s) {
     return s.k == SK::Fn || s.k == SK::Extern || s.k == SK::ExportFn;
 }
 
-// A `break` that leaves the loop this statement sits in.
 static bool has_break(const Stmt &s) {
     if (s.k == SK::Break) return true;
     if (s.k == SK::While || s.k == SK::ForRange || s.k == SK::ForIter) return false;
@@ -541,8 +574,6 @@ static bool has_break(const Stmt &s) {
 
 static bool stmt_returns(const Stmt &s);
 
-// Control cannot run off the end of the body: some statement of it always
-// leaves the fn, by `return`, `raise` or `exit`.
 static bool body_returns(const std::vector<StmtP> &body) {
     for (const auto &s : body)
         if (s && stmt_returns(*s)) return true;
@@ -565,7 +596,6 @@ static bool stmt_returns(const Stmt &s) {
         return true;
     }
     case SK::If: {
-        // `arena { ... }` reaches here as `if true { ... }`.
         if (s.e1 && s.e1->k == EK::Bool && s.e1->flag) return body_returns(s.body);
         bool variants = true;
         const Stmt *cur = &s;
@@ -574,9 +604,6 @@ static bool stmt_returns(const Stmt &s) {
             variants = variants && cur->pat_uncond;
             cur = cur->els.get();
         }
-        // A `match` without a catch-all ends in an empty block. Arms that each
-        // test a variant leave nothing for it: a missing variant is an error
-        // of its own.
         if (cur->from_match && cur->body.empty()) return variants;
         return stmt_returns(*cur);
     }
@@ -597,8 +624,6 @@ bool body_raises(const std::vector<StmtP> &body) {
     return false;
 }
 
-// Statements of a `try` body in the program under check: a raising call there
-// goes to the `catch`.
 static std::set<const Stmt *> g_caught;
 
 static void try_stmts_in(const Expr *e, std::vector<Stmt *> &out) {
@@ -717,9 +742,7 @@ static void scan_sink_stmts(const std::vector<StmtP> &stmts, const std::set<std:
         if (s.k == SK::Set) {
             scan_sink_expr(s.e1.get(), sinks, locals, deps, sink_params, edges);
             auto d = deps_of_expr(s.e1.get(), deps);
-            std::string head = s.a;
-            auto dot = head.find('.');
-            if (dot != std::string::npos) head = head.substr(0, dot);
+            std::string head(s.a, 0, s.a.find('.'));
             if (!head.empty()) {
                 if (sinks.count(head) && !locals.count(head))
                     sink_params.insert(d.begin(), d.end());
@@ -914,11 +937,12 @@ void collect_sigs(const std::vector<StmtP> &prog, Sigs &sigs) {
             sig.ret = ann_type(node.ext.ret);
         } else {
             params = &node.fns[0].params;
-            sig.ret = ann_type(node.fns[0].ret);
+            sig.tparams = node.fns[0].tparams;
+            sig.ret = ann_type(node.fns[0].ret, sig.tparams);
         }
         for (size_t pi = 0; pi < params->size(); pi++) {
             const auto &p = (*params)[pi];
-            sig.params.push_back(ann_type(p.ann));
+            sig.params.push_back(ann_type(p.ann, sig.tparams));
             sig.param_anns.push_back(p.ann);
             if (p.mode == Mode::Mut) sig.mut_params.insert(pi);
             if (p.def) sig.ndef++;
@@ -952,7 +976,6 @@ void collect_sigs(const std::vector<StmtP> &prog, Sigs &sigs) {
         }
     }
 }
-
 
 struct MethDef {
     const char *name;
@@ -1130,7 +1153,6 @@ static Ty from_code(const char *c) {
     return Ty::dyn();
 }
 
-
 struct FnTyper {
     const Sigs &sigs;
     Ty ret;
@@ -1147,17 +1169,12 @@ struct FnTyper {
     std::set<std::string> arena_ptrs;
     std::map<std::string, std::set<size_t>> closure_sinks;
     std::map<std::string, std::set<size_t>> local_fn_sinks;
-    // A `fn` declared in a body and a `let` closure that calls `raise`: the
-    // global signature table does not know them, and a call to one written as
-    // a statement drops its `Err` the same way.
     std::map<std::string, FnSig> local_fns;
     std::vector<int> region_stack{0};
     std::set<const Expr *> arena_checked;
     bool arena_only = false;
     bool arity_and_arena = false;
     bool silent = false;
-    // `&x` is the out-parameter of a C function: legitimate in an extern's
-    // `ptr[T]` slot, refused everywhere else.
     bool amp_ok = false;
     std::set<std::string> *cur_block_lets = nullptr;
 
@@ -1175,8 +1192,6 @@ struct FnTyper {
         errs.push_back(TypeErr{line, msg});
     }
 
-    // Reported in a fn without annotations too, where `note` holds most
-    // messages back.
     void must(const std::string &msg) {
         const bool quiet = arity_and_arena;
         arity_and_arena = false;
@@ -1184,11 +1199,6 @@ struct FnTyper {
         arity_and_arena = quiet;
     }
 
-    // A statement throws the value it computes away, and a `Result` loses its
-    // `Err` with it. A `try` around the statement changes nothing: only `?`
-    // sends an `Err` to the `catch`. A variable or an element written as a
-    // statement is dropped the same way. A `defer` is left out: it has no
-    // `let _ =`, and `defer fs.remove(p)` is the usual way to clean up.
     void result_dropped(const Expr &e, const Ty &got, bool named) {
         if (got.k != Ty::Result) return;
         if (named || e.k == EK::MCall)
@@ -1199,8 +1209,6 @@ struct FnTyper {
                  "`?` after it passes an `Err` on, `let _ = ...` ignores it)");
     }
 
-    // `if` and `while` test a bool. A number or a container there is a test for
-    // zero or for empty, which `n != 0` and `len(xs) > 0` say in the open.
     void cond(const Expr &e) {
         const Ty t = expr(e);
         if (t.k == Ty::Str || t.k == Ty::Int || t.k == Ty::Float || t.k == Ty::Vec ||
@@ -1446,9 +1454,6 @@ struct FnTyper {
         note("arena: " + msg);
     }
 
-    // A builtin method calls its callback with the element, `fold` with the
-    // accumulator and the element. A callback of another size fails only when
-    // the call runs, with no line to point at.
     void check_callback_arity(const Ty &ot, const Expr &e) {
         static const std::set<std::string> one = {"map", "filter", "any", "all", "find",
                                                   "sort_by"};
@@ -1470,8 +1475,6 @@ struct FnTyper {
              (e.b == "sort_by" ? " (it orders by the key the callback returns)" : ""));
     }
 
-    // A fn that declares what it returns has to return on every path: the
-    // value it would hand back otherwise is 0, false or None, whatever the type.
     void need_return(const FnDecl &f, int decl_line) {
         if (!f.ret || ret.k == Ty::None || body_returns(f.body)) return;
         line = f.body.empty() ? decl_line : f.body.back()->line;
@@ -1481,7 +1484,7 @@ struct FnTyper {
              (tail ? " (hint: the last expression is not returned, write `return` before it)" : ""));
     }
 
-    void closure_body(const Expr &e, int elem_reg = 0, Ty elem_ty = Ty::dyn(),
+    void closure_body(const Expr &e, int elem_reg = 0, const Ty &elem_ty = Ty::dyn(),
                       size_t elem_idx = 0) {
         std::map<std::string, Ty> saved = env;
         std::set<std::string> saved_ann = annotated_vars;
@@ -1503,8 +1506,6 @@ struct FnTyper {
             decl_regions[p.name] = current_region();
             regions[p.name] = (elem_reg > 0 && i == elem_idx && !scalar(pt)) ? elem_reg : 0;
         }
-        // A closure has no annotated return: `fn(x) { return x > 1 }` is a bool
-        // predicate, and typing it against the enclosing `ret` rejected it.
         ret = Ty::dyn();
         block(e.fn->body);
         line = saved_line;
@@ -1517,7 +1518,6 @@ struct FnTyper {
         env = std::move(saved);
     }
 
-    // A `fn` declared inside a body: its own parameters and return type.
     void nested_fn(const Stmt &s) {
         if (s.fns.empty()) return;
         const FnDecl &f = s.fns[0];
@@ -1627,8 +1627,6 @@ struct FnTyper {
         if (lt.k != SK::LetTmp || !lt.from_match) return;
         Ty scrut = env_get(lt.a);
         const Stmt *cur = stmts[idx + 1].get();
-        // `get`, `first`, `last` and `find` of a map or a vector answer the value
-        // itself or `None`, so an arm that asks for `Some(...)` never runs.
         static const std::set<std::string> bare = {"get", "first", "last", "find"};
         if (lt.e1 && lt.e1->k == EK::MCall && bare.count(lt.e1->b)) {
             const Ty rt = peek_expr(*lt.e1->kids[0]);
@@ -1853,7 +1851,7 @@ Ty FnTyper::expr(const Expr &e) {
         const std::string &op = e.a;
         Ty a = expr(*e.kids[0]);
         Ty b = expr(*e.kids[1]);
-        if (op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=" ||
+        if (is_cmp_op(op) ||
             op == "in") {
             return Ty::of(Ty::Bool);
         }
@@ -1972,8 +1970,6 @@ Ty FnTyper::expr(const Expr &e) {
         Ty b = expr(*e.kids[0]);
         expr(*e.kids[1]);
         if (b.k == Ty::Ptr) {
-            // `p[i]` where `p: ptr[T]` is the element, not the address: the
-            // declaration says how wide the step is and what the layout is.
             Ty elem = *b.inner;
             if (elem.k == Ty::Struct) return elem;
             if (elem.k == Ty::Int) return Ty::of(Ty::Int);
@@ -1984,8 +1980,6 @@ Ty FnTyper::expr(const Expr &e) {
         }
         if (b.k == Ty::Vec) return *b.inner;
         if (b.k == Ty::Str) return Ty::of(Ty::Str);
-        // A plain `ptr` types as an integer, so indexing one is the same
-        // refusal: the element type is what says how wide the step is.
         if (b.k == Ty::Int) {
             note("index a `ptr` needs a unit: declare it `ptr[T]` "
                  "with T an extern struct, i32, i64, f32, f64 or u8");
@@ -2023,15 +2017,7 @@ Ty FnTyper::expr(const Expr &e) {
             check_arena_call_expr(e);
             if (arg.k == Ty::Option || arg.k == Ty::Result) return *arg.inner;
             if (arg.k == Ty::Dyn || arg.k == Ty::Tag) return Ty::dyn();
-            if (arg.k == Ty::Enum && g_enums && g_enums->count(arg.text)) {
-                const auto &ei = g_enums->at(arg.text);
-                auto vok = ei.variants.find("ok");
-                if (vok != ei.variants.end() && vok->second.field_tys.size() == 1)
-                    return vok->second.field_tys[0];
-                auto vsome = ei.variants.find("some");
-                if (vsome != ei.variants.end() && vsome->second.field_tys.size() == 1)
-                    return vsome->second.field_tys[0];
-            }
+            if (auto p = enum_payload(arg)) return *p;
             note("`unwrap` wants Option or Result, got " + type_name(arg));
             return Ty::dyn();
         }
@@ -2047,24 +2033,9 @@ Ty FnTyper::expr(const Expr &e) {
             check_arena_call_expr(e);
             if (arg.k == Ty::Dyn || arg.k == Ty::Tag) return Ty::dyn();
             if (arg.k == Ty::None) return fb;
-            Ty pay = Ty::dyn();
-            bool valid = false;
-            if (arg.k == Ty::Option || arg.k == Ty::Result) {
-                pay = *arg.inner;
-                valid = true;
-            } else if (arg.k == Ty::Enum && g_enums && g_enums->count(arg.text)) {
-                const auto &ei = g_enums->at(arg.text);
-                if (ei.variants.count("ok") || ei.variants.count("err") ||
-                    ei.variants.count("some") || ei.variants.count("none")) {
-                    valid = true;
-                    auto vok = ei.variants.find("ok");
-                    auto vsome = ei.variants.find("some");
-                    if (vok != ei.variants.end() && vok->second.field_tys.size() == 1)
-                        pay = vok->second.field_tys[0];
-                    else if (vsome != ei.variants.end() && vsome->second.field_tys.size() == 1)
-                        pay = vsome->second.field_tys[0];
-                }
-            }
+            const std::optional<Ty> wrapped = wrapper_payload(arg);
+            const bool valid = wrapped.has_value();
+            const Ty pay = wrapped.value_or(Ty::dyn());
             if (!valid) {
                 note("`unwrap_or` wants Option or Result, got " + type_name(arg));
                 return Ty::dyn();
@@ -2112,11 +2083,7 @@ Ty FnTyper::expr(const Expr &e) {
             check_arena_call_expr(e);
             return Ty::dyn();
         }
-        // A known signature types its arguments in the loop below, one slot at a
-        // time -- that is where `&x` learns it is a `ptr[T]` argument. Walking
-        // them here first would check each one twice, the first time blind.
-        if (sigs.find(name) == sigs.end() && name != "lib_open" && name != "lib_sym" &&
-            name != "lib_close" && name != "call") {
+        if (sigs.find(name) == sigs.end() && !is_plugin_call(name)) {
             for (const auto &k : e.kids) expr(*k);
         }
         if (name == "own") {
@@ -2138,7 +2105,7 @@ Ty FnTyper::expr(const Expr &e) {
             check_arena_call_expr(e);
             return st;
         }
-        if (name == "lib_open" || name == "lib_sym" || name == "lib_close" || name == "call") {
+        if (is_plugin_call(name)) {
             Ty pt = plugin_call(name, e.kids, 0);
             check_arena_call_expr(e);
             return pt;
@@ -2147,6 +2114,7 @@ Ty FnTyper::expr(const Expr &e) {
         if (sig != sigs.end()) {
             const FnSig &f = sig->second;
             const auto &args = e.kids;
+            std::map<std::string, Ty> tvars;
             if (!f.varargs) {
                 if (args.size() < f.params.size() - f.ndef || args.size() > f.params.size()) {
                     note("`" + name + "` wants " + std::to_string(f.params.size()) + " args, got " +
@@ -2165,24 +2133,21 @@ Ty FnTyper::expr(const Expr &e) {
                     check_cb(pt, *args[i], name, static_cast<int>(i) + 1);
                     continue;
                 }
-                // `&x` is the out-parameter of an extern calling nothing into
-                // BRAT: it is only legitimate in a `ptr[T]` slot, and killing
-                // the flag right after is the whole check.
                 bool prev = amp_ok;
                 amp_ok = f.extern_fn && !f.param_anns.empty() && i < f.param_anns.size()
                          && f.param_anns[i] && f.param_anns[i]->rfind("ptr", 0) == 0;
                 Ty gt = expr(*args[i]);
                 amp_ok = prev;
-                if (!type_ok(pt, gt)) {
+                bind_tyvars(pt, gt, tvars);
+                const Ty want = f.tparams.empty() ? pt : subst_tyvars(pt, tvars);
+                if (!type_ok(want, gt)) {
                     note("arg " + std::to_string(i + 1) + " of `" + name + "`: want " +
-                         type_name(pt) + ", got " + type_name(gt));
+                         type_name(want) + ", got " + type_name(gt));
                 }
             }
             if (f.varargs) {
                 for (size_t i = f.params.size(); i < args.size(); i++) {
                     Ty gt = expr(*args[i]);
-                    // A `str` fills a variadic `..ptr` slot: that is how `%s`
-                    // reads it, as `const char *`.
                     if (f.varargs_ann == "ptr" && gt.k == Ty::Str) continue;
                     if (!type_ok(*f.varargs, gt)) {
                         note("arg " + std::to_string(i + 1) + " of `" + name + "`: want " +
@@ -2191,7 +2156,7 @@ Ty FnTyper::expr(const Expr &e) {
                 }
             }
             check_arena_call_expr(e);
-            return f.ret;
+            return f.tparams.empty() ? f.ret : subst_tyvars(f.ret, tvars);
         }
         check_arena_call_expr(e);
         return Ty::dyn();
@@ -2316,27 +2281,28 @@ Ty FnTyper::meth(const Ty &ot, const std::string &name, const std::vector<ExprP>
     } else if (ot.k == Ty::Map) {
         tab = &MAP_METH;
     }
+    const auto check_user_method = [&](const FnSig &f) {
+        const size_t n = args.size() - start;
+        const size_t ndef = f.ndef > 0 ? static_cast<size_t>(f.ndef) : 0;
+        const size_t min_n = f.params.size() >= ndef ? f.params.size() - ndef : 0;
+        if (n < min_n || n > f.params.size()) {
+            note("method `" + name + "` wants " + std::to_string(f.params.size()) + " args");
+            return f.ret;
+        }
+        for (size_t i = 0; i < n; i++) {
+            Ty got = expr(*args[start + i]);
+            if (!type_ok(f.params[i], got))
+                note("method `" + name + "` arg " + std::to_string(i + 1) + ": want " +
+                     type_name(f.params[i]) + ", got " + type_name(got));
+        }
+        return f.ret;
+    };
     if (!tab) {
         if (ot.k == Ty::Struct && !ot.text.empty() && g_native_structs &&
             g_native_structs->count(ot.text)) {
             auto mit = sigs.find("__method__." + ot.text + "." + name);
             if (mit != sigs.end()) {
-                const FnSig &f = mit->second;
-                const size_t n = args.size() - start;
-                const size_t ndef = f.ndef > 0 ? static_cast<size_t>(f.ndef) : 0;
-                const size_t min_n = f.params.size() >= ndef ? f.params.size() - ndef : 0;
-                if (n < min_n || n > f.params.size()) {
-                    note("method `" + name + "` wants " + std::to_string(f.params.size()) + " args");
-                    return f.ret;
-                }
-                for (size_t i = 0; i < n && i < f.params.size(); i++) {
-                    Ty gt = expr(*args[start + i]);
-                    if (!type_ok(f.params[i], gt)) {
-                        note("method `" + name + "` arg " + std::to_string(i + 1) + ": want " +
-                             type_name(f.params[i]) + ", got " + type_name(gt));
-                    }
-                }
-                return f.ret;
+                return check_user_method(mit->second);
             }
             if (name == "copy") {
                 if (args.size() - start != 0) note("method `copy` wants 0 args");
@@ -2361,15 +2327,7 @@ Ty FnTyper::meth(const Ty &ot, const std::string &name, const std::vector<ExprP>
             if (name == "unwrap") {
                 if (n != 0) note("method `unwrap` wants 0 args");
                 if (recv.k == Ty::Option || recv.k == Ty::Result) return *recv.inner;
-                if (recv.k == Ty::Enum && g_enums && g_enums->count(recv.text)) {
-                    const auto &ei = g_enums->at(recv.text);
-                    auto vok = ei.variants.find("ok");
-                    if (vok != ei.variants.end() && vok->second.field_tys.size() == 1)
-                        return vok->second.field_tys[0];
-                    auto vsome = ei.variants.find("some");
-                    if (vsome != ei.variants.end() && vsome->second.field_tys.size() == 1)
-                        return vsome->second.field_tys[0];
-                }
+                if (auto p = enum_payload(recv)) return *p;
                 return std::nullopt;
             }
             if (name == "unwrap_or") {
@@ -2379,24 +2337,9 @@ Ty FnTyper::meth(const Ty &ot, const std::string &name, const std::vector<ExprP>
                 }
                 Ty fb = expr(*args[start]);
                 if (recv.k == Ty::None) return fb;
-                Ty pay = Ty::dyn();
-                bool valid = false;
-                if (recv.k == Ty::Option || recv.k == Ty::Result) {
-                    pay = *recv.inner;
-                    valid = true;
-                } else if (recv.k == Ty::Enum && g_enums && g_enums->count(recv.text)) {
-                    const auto &ei = g_enums->at(recv.text);
-                    if (ei.variants.count("ok") || ei.variants.count("err") ||
-                        ei.variants.count("some") || ei.variants.count("none")) {
-                        valid = true;
-                        auto vok = ei.variants.find("ok");
-                        auto vsome = ei.variants.find("some");
-                        if (vok != ei.variants.end() && vok->second.field_tys.size() == 1)
-                            pay = vok->second.field_tys[0];
-                        else if (vsome != ei.variants.end() && vsome->second.field_tys.size() == 1)
-                            pay = vsome->second.field_tys[0];
-                    }
-                }
+                const std::optional<Ty> wrapped = wrapper_payload(recv);
+                const bool valid = wrapped.has_value();
+                const Ty pay = wrapped.value_or(Ty::dyn());
                 if (!valid) return std::nullopt;
                 if (pay.k == Ty::Dyn) return fb;
                 if (fb.k != Ty::Dyn && !type_ok(pay, fb)) {
@@ -2410,22 +2353,7 @@ Ty FnTyper::meth(const Ty &ot, const std::string &name, const std::vector<ExprP>
         if (ot.k == Ty::Enum && !ot.text.empty() && g_enums && g_enums->count(ot.text)) {
             auto mit = sigs.find("__method__." + ot.text + "." + name);
             if (mit != sigs.end()) {
-                const FnSig &f = mit->second;
-                const size_t n = args.size() - start;
-                const size_t ndef = f.ndef > 0 ? static_cast<size_t>(f.ndef) : 0;
-                const size_t min_n = f.params.size() >= ndef ? f.params.size() - ndef : 0;
-                if (n < min_n || n > f.params.size()) {
-                    note("method `" + name + "` wants " + std::to_string(f.params.size()) + " args");
-                    return f.ret;
-                }
-                for (size_t i = 0; i < n && i < f.params.size(); i++) {
-                    Ty gt = expr(*args[start + i]);
-                    if (!type_ok(f.params[i], gt)) {
-                        note("method `" + name + "` arg " + std::to_string(i + 1) + ": want " +
-                             type_name(f.params[i]) + ", got " + type_name(gt));
-                    }
-                }
-                return f.ret;
+                return check_user_method(mit->second);
             }
             if (auto adt = dispatch_adt_builtin(ot)) return *adt;
             note("no method `" + name + "` for " + ot.text);
@@ -2536,15 +2464,6 @@ Ty FnTyper::plugin_call(const std::string &name, const std::vector<ExprP> &kids,
     static const std::map<std::string, std::string> SIG_WANT = {
         {"i64", "int"}, {"f32", "float"}, {"f64", "float"}, {"str", "str"},
         {"ptr", "int"}, {"own ptr", "int"}, {"&ptr", "int"}, {"out ptr", "int"}};
-    auto norm_slot = [](const std::string &raw) -> std::string {
-        std::string s;
-        for (unsigned char c : raw)
-            if (!std::isspace(c)) s.push_back(static_cast<char>(c));
-        if (s == "ownptr" || s == "moveptr") return "own ptr";
-        if (s == "outptr") return "out ptr";
-        if (s == "&ptr" || s == "refptr") return "&ptr";
-        return s;
-    };
     if (n < 2) {
         note("`call` wants a function, a signature and the arguments");
         return Ty::dyn();
@@ -2554,44 +2473,15 @@ Ty FnTyper::plugin_call(const std::string &name, const std::vector<ExprP> &kids,
         note("call: signature must be a string literal");
         return Ty::dyn();
     }
-    size_t lo = 0, hi = sig.a.size();
-    while (lo < hi && std::isspace(static_cast<unsigned char>(sig.a[lo]))) lo++;
-    while (hi > lo && std::isspace(static_cast<unsigned char>(sig.a[hi - 1]))) hi--;
-    std::string raw = sig.a.substr(lo, hi - lo);
-    auto bad_sig = [&]() -> Ty {
+    auto parsed = native_ffi::parse_call_sig(sig.a);
+    if (!parsed) {
         std::string compact = sig.a;
         compact.erase(std::remove(compact.begin(), compact.end(), ' '), compact.end());
         note("call: bad signature `" + compact + "`");
         return Ty::dyn();
-    };
-    size_t open_i = raw.find('(');
-    if (open_i == 0 || open_i == std::string::npos || raw.empty() || raw.back() != ')')
-        return bad_sig();
-    int pdepth = 0;
-    for (size_t i = open_i; i < raw.size(); i++) {
-        if (raw[i] == '(') pdepth++;
-        else if (raw[i] == ')') {
-            pdepth--;
-            if (pdepth == 0 && i + 1 != raw.size()) return bad_sig();
-        }
     }
-    if (pdepth != 0) return bad_sig();
-    std::string ret_t = norm_slot(raw.substr(0, open_i));
-    std::string rest = raw.substr(open_i + 1, raw.size() - open_i - 2);
-    std::vector<std::string> params;
-    int depth = 0;
-    size_t start_i = 0;
-    for (size_t i = 0; i < rest.size(); i++) {
-        if (rest[i] == '(') depth++;
-        else if (rest[i] == ')') depth--;
-        else if (rest[i] == ',' && depth == 0) {
-            std::string piece = norm_slot(rest.substr(start_i, i - start_i));
-            if (!piece.empty()) params.push_back(piece);
-            start_i = i + 1;
-        }
-    }
-    std::string tail = norm_slot(rest.substr(start_i));
-    if (!tail.empty()) params.push_back(tail);
+    const std::string &ret_t = parsed->ret;
+    const std::vector<std::string> &params = parsed->params;
     if (!SIG_RET.count(ret_t)) {
         note("call: unsupported return type `" + ret_t + "`");
         return Ty::dyn();
@@ -2683,8 +2573,6 @@ Ty FnTyper::slice_call(const std::string &name, const std::vector<ExprP> &kids,
         return Ty::wrap(Ty::Slice, e);
     }
     if (name == "slice_of_struct") {
-        // slice_of_struct(p, n, "T"): a window over a table of records. The
-        // layout must be declared, or reading an element would be a guess.
         const Expr &sn = at(2);
         if (!(sn.k == EK::Str && g_structs && g_structs->count(sn.a) &&
               !(g_native_structs && g_native_structs->count(sn.a)))) {
@@ -2705,8 +2593,6 @@ Ty FnTyper::slice_call(const std::string &name, const std::vector<ExprP> &kids,
         return Ty::wrap(Ty::Slice, st);
     }
     if (name == "slice_struct_of") {
-        // slice_struct_of([...]): a window over elements built in the program.
-        // Its element type is whatever the literal holds.
         const Expr &lit = at(0);
         if (lit.k != EK::VecLit) {
             note("slice_struct_of wants a vector literal: a window that is written cannot start empty");
@@ -2807,9 +2693,6 @@ void FnTyper::stmt(const Stmt &s) {
     if (s.line) line = s.line;
     switch (s.k) {
     case SK::Unsafe: block(s.body); break;
-    // The body of a `scope` is typed like any other block. It used to be
-    // walked for the arena rules alone, so a wrong argument type or a dropped
-    // `Err` inside `scope { ... }`, tasks included, went unreported.
     case SK::Scope: block(s.body); break;
     case SK::Block: block(s.body); break;
     case SK::Let:
@@ -2870,9 +2753,8 @@ void FnTyper::stmt(const Stmt &s) {
     }
     case SK::Set: {
         Ty got = expr(*s.e1);
-        std::string target = s.a;
-        auto dot = target.find('.');
-        if (dot != std::string::npos) target = target.substr(0, dot);
+        auto dot = s.a.find('.');
+        std::string target(s.a, 0, dot);
         active_tags.erase(target);
         int er = expr_region(*s.e1);
         if (current_region() != 0) {
@@ -3000,8 +2882,6 @@ void FnTyper::stmt(const Stmt &s) {
                      "(hint: `" + e.a + "(...)?` passes it on, `let _ = " + e.a +
                      "(...)` ignores it)");
         }
-        // A fn that raises is left to the rule above: it has its own message,
-        // and in a `try` body its call is the call with `?`.
         if (!raiser) result_dropped(e, local && got.k == Ty::Dyn ? local->ret : got, named);
         if (current_region() == 0) break;
         if (e.k == EK::Closure) {
@@ -3429,9 +3309,9 @@ std::vector<TypeErr> type_check(const std::vector<StmtP> &prog, const Sigs &extr
     for (auto &[fname, f] : sigs) {
         if (f.is_ctor && fname.rfind("__static__.", 0) != 0) continue;
         for (size_t k = 0; k < f.params.size() && k < f.param_anns.size(); k++) {
-            if (f.param_anns[k]) f.params[k] = ann_type(*f.param_anns[k]);
+            if (f.param_anns[k]) f.params[k] = ann_type(*f.param_anns[k], f.tparams);
         }
-        if (f.ret_ann) f.ret = ann_type(*f.ret_ann);
+        if (f.ret_ann) f.ret = ann_type(*f.ret_ann, f.tparams);
         if (f.varargs && !f.varargs_ann.empty()) f.varargs = ann_type(f.varargs_ann);
     }
     register_enum_ctors(enums, sigs);

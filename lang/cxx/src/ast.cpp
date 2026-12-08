@@ -22,6 +22,79 @@ std::optional<Mode> mode_of(const std::string &s) {
     return std::nullopt;
 }
 
+Param::Param(const Param &other)
+    : name(other.name), mode(other.mode), ann(other.ann),
+      def(other.def ? clone_expr(*other.def) : nullptr) {}
+
+Param &Param::operator=(const Param &other) {
+    if (this != &other) {
+        name = other.name;
+        mode = other.mode;
+        ann = other.ann;
+        def = other.def ? clone_expr(*other.def) : nullptr;
+    }
+    return *this;
+}
+
+static std::vector<StmtP> clone_body(const std::vector<StmtP> &body) {
+    std::vector<StmtP> out;
+    out.reserve(body.size());
+    for (const auto &s : body) out.push_back(clone_stmt(*s));
+    return out;
+}
+
+FnDecl clone_fn(const FnDecl &f) {
+    FnDecl c;
+    c.name = f.name;
+    c.params = f.params;
+    c.tparams = f.tparams;
+    c.ret = f.ret;
+    c.body = clone_body(f.body);
+    return c;
+}
+
+ExprP clone_expr(const Expr &e) {
+    auto c = std::make_unique<Expr>();
+    c->k = e.k;
+    c->i = e.i;
+    c->f = e.f;
+    c->is_float = e.is_float;
+    c->flag = e.flag;
+    c->a = e.a;
+    c->b = e.b;
+    c->names = e.names;
+    for (const auto &kid : e.kids) c->kids.push_back(clone_expr(*kid));
+    if (e.fn) c->fn = std::make_unique<FnDecl>(clone_fn(*e.fn));
+    return c;
+}
+
+StmtP clone_stmt(const Stmt &s) {
+    auto c = std::make_unique<Stmt>();
+    c->k = s.k;
+    c->line = s.line;
+    c->a = s.a;
+    c->ann = s.ann;
+    c->mut = s.mut;
+    c->konst = s.konst;
+    c->from_match = s.from_match;
+    c->pat_uncond = s.pat_uncond;
+    c->pat_arity = s.pat_arity;
+    if (s.e1) c->e1 = clone_expr(*s.e1);
+    if (s.e2) c->e2 = clone_expr(*s.e2);
+    if (s.e3) c->e3 = clone_expr(*s.e3);
+    c->body = clone_body(s.body);
+    c->body2 = clone_body(s.body2);
+    if (s.els) c->els = clone_stmt(*s.els);
+    c->params = s.params;
+    c->names = s.names;
+    c->variants = s.variants;
+    for (const auto &f : s.fns) c->fns.push_back(clone_fn(f));
+    c->sigs = s.sigs;
+    c->fields = s.fields;
+    c->opt1 = s.opt1;
+    c->ext = s.ext;
+    return c;
+}
 
 static ExprP bare(EK k) {
     auto e = std::make_unique<Expr>();
@@ -189,9 +262,7 @@ StmtP mk_while(ExprP cond, std::vector<StmtP> body) {
     return s;
 }
 
-
 namespace {
-
 void space(std::string &o) { o.push_back(' '); }
 
 void quoted(std::string &o, const std::string &s) {
@@ -209,8 +280,6 @@ void quoted(std::string &o, const std::string &s) {
     o.push_back('"');
 }
 
-// A tag, an identifier, an operator: every one of them is a string in the
-// reference dump, and so every one of them is quoted.
 void open(std::string &o, const char *tag) {
     o.push_back('(');
     quoted(o, tag);
@@ -281,7 +350,6 @@ void exprs(const std::vector<ExprP> &v, std::string &o) {
     o.push_back(']');
 }
 
-// The arguments of a method call: the receiver is element zero.
 void tail_exprs(const std::vector<ExprP> &v, std::string &o) {
     o.push_back('[');
     for (size_t i = 1; i < v.size(); i++) {
@@ -292,8 +360,6 @@ void tail_exprs(const std::vector<ExprP> &v, std::string &o) {
 }
 
 void fn_body(const FnDecl &f, std::string &o);
-
-void stmt(const Stmt &s, std::string &o);
 
 void pat(const Pat &p, std::string &o) {
     switch (p.k) {
@@ -331,14 +397,10 @@ void pat(const Pat &p, std::string &o) {
         break;
     }
 }
-
-}  // namespace
+}
 
 std::string repr_f64(double v) {
-    // Canonical float formatting: fixed decimal inside [1e-4, 1e16), scientific
-    // notation outside that range, always keeping a `.0` suffix on whole floats;
-    // `1e-320`, not `1.0e-320`, subnormals included.
-    if (v != v) return "NAN";                                  // vfloat(inf) is not C
+    if (v != v) return "NAN";
     if (std::isinf(v)) return v > 0 ? "INFINITY" : "-INFINITY";
     bool neg = std::signbit(v);
     double a = neg ? -v : v;
@@ -504,7 +566,6 @@ void print_expr(const Expr &e, std::string &o) {
 }
 
 namespace {
-
 void fn_body(const FnDecl &f, std::string &o) {
     if (f.name) {
         quoted(o, *f.name);
@@ -713,10 +774,6 @@ void stmt(const Stmt &s, std::string &o) {
         opt(o, s.ext.varargs);
         boolean(o, s.ext.owned);
         boolean(o, s.ext.checked);
-        // Printed as a tuple: `("pure" "nothrow")`, and `()` when
-        // the declaration promises nothing. `quoted`, not `word` -- `word`
-        // prepends the space that separates fields, and the open paren is
-        // already the separator.
         space(o);
         o.push_back('(');
         for (size_t i = 0; i < s.ext.effects.size(); i++) {
@@ -768,8 +825,7 @@ void stmt(const Stmt &s, std::string &o) {
         break;
     }
 }
-
-}  // namespace
+}
 
 std::string dump(const std::vector<StmtP> &prog) {
     std::string o;

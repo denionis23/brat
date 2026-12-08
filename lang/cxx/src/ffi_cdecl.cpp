@@ -1,3 +1,4 @@
+#include "ascii.h"
 #include "ffi_cdecl.h"
 #include "pkg_io.h"
 
@@ -18,6 +19,66 @@
 #endif
 
 namespace native_ffi {
+std::string norm_slot(std::string_view raw, bool strip_cb) {
+    std::string s;
+    for (char c : raw)
+        if (!std::isspace(static_cast<unsigned char>(c))) s.push_back(c);
+    if (s == "ownptr" || s == "moveptr") return "own ptr";
+    if (s == "outptr") return "out ptr";
+    if (s == "&ptr" || s == "refptr") return "&ptr";
+    if (strip_cb && s.rfind("fn(", 0) == 0) {
+        for (bool hit = true; hit;) {
+            hit = false;
+            for (std::string_view suf : {"thread(same)", "thread(any)", "reenter(yes)", "reenter(no)"}) {
+                if (s.ends_with(suf)) {
+                    s.resize(s.size() - suf.size());
+                    hit = true;
+                    break;
+                }
+            }
+        }
+    }
+    return s;
+}
+
+std::vector<std::string> split_slots(std::string_view text, bool strip_cb) {
+    std::vector<std::string> out;
+    int depth = 0;
+    size_t start = 0;
+    auto flush = [&](size_t end) {
+        std::string piece = norm_slot(text.substr(start, end - start), strip_cb);
+        if (!piece.empty()) out.push_back(std::move(piece));
+    };
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '(') ++depth;
+        else if (text[i] == ')') --depth;
+        else if (text[i] == ',' && depth == 0) {
+            flush(i);
+            start = i + 1;
+        }
+    }
+    flush(text.size());
+    return out;
+}
+
+std::optional<CallSig> parse_call_sig(std::string_view text, bool strip_cb) {
+    const std::string raw = trim_c_ws(text);
+    const size_t open = raw.find('(');
+    if (open == 0 || open == std::string::npos || raw.back() != ')') return std::nullopt;
+    int depth = 0;
+    for (size_t i = open; i < raw.size(); ++i) {
+        if (raw[i] == '(') ++depth;
+        else if (raw[i] == ')') {
+            --depth;
+            if (depth == 0 && i + 1 != raw.size()) return std::nullopt;
+        }
+    }
+    if (depth != 0) return std::nullopt;
+    CallSig sig{norm_slot(std::string_view(raw).substr(0, open), strip_cb),
+                split_slots(std::string_view(raw).substr(open + 1, raw.size() - open - 2), strip_cb)};
+    if (sig.ret.empty()) return std::nullopt;
+    return sig;
+}
 
 std::vector<std::string> c_ident_words(std::string_view s) {
     std::vector<std::string> out;
@@ -98,7 +159,6 @@ std::string find_tool_in_path(std::string_view bin) {
 }
 
 namespace {
-
 namespace fs = std::filesystem;
 constexpr size_t kMaxHeaderBytes = 16 * 1024 * 1024;
 constexpr size_t kMaxExpandedLineBytes = 256 * 1024;
@@ -244,8 +304,7 @@ static bool read_header_rec(const fs::path &p, std::set<std::string> &seen, std:
     }
     return true;
 }
-
-}  // namespace
+}
 
 TargetModel make_target_model(std::string_view triple) {
     TargetModel m;
@@ -259,7 +318,7 @@ TargetModel make_target_model(std::string_view triple) {
         return m;
     }
     std::string low(triple);
-    for (char &c : low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    low = ascii_lower(low);
     auto has = [&](std::string_view sub) { return low.find(sub) != std::string::npos; };
     bool is32 = has("i386") || has("i486") || has("i586") || has("i686") || has("wasm32") ||
                 has("riscv32") || has("armv7") || has("arm-") || low.rfind("arm", 0) == 0;
@@ -386,9 +445,6 @@ bool preprocess_header_cc(const std::string &path,
     }
     std::string raw_out = std::move(res.out);
 
-    // Filter out system header chunks marked with linemarker flag `3` when binding a user
-    // header, while also supporting direct `--preprocess` on a system header (`/usr/include/*.h`)
-    // without flooding output with `<stdc-predef.h>` / `__GLIBC_*` internal macros.
     out.clear();
     if (root_only_out) root_only_out->clear();
     std::error_code canon_ec;
@@ -416,7 +472,6 @@ bool preprocess_header_cc(const std::string &path,
                b == "cdefs.h" || b.rfind("stubs", 0) == 0;
     };
     auto is_reserved_sys_macro = [](std::string_view def_rest) -> bool {
-        // C99 7.1.3 reserves `__*` and `_[A-Z]*` for the implementation / include guards.
         if (def_rest.size() >= 2 && def_rest[0] == '_') {
             unsigned char c1 = static_cast<unsigned char>(def_rest[1]);
             if (c1 == '_' || std::isupper(c1)) return true;
@@ -520,7 +575,6 @@ bool preprocess_header_cc(const std::string &path,
 }
 
 namespace {
-
 using CInt = __int128;
 
 static std::optional<int64_t> parse_pos_dim(std::string_view cnt_s) {
@@ -544,9 +598,6 @@ static bool fits_signed_i64(CInt v) {
     return v >= kMin && v <= kMax;
 }
 
-// Safe recursive-descent C integer constant evaluator (`|`, `^`, `&`, `<<`, `>>`, `+`, `-`, `*`, `/`, `%`, `~`).
-// Evaluates in 128-bit precision so unsigned 64-bit constants like `1ULL << 63` or `0xFFFFFFFFFFFFFFFFULL`
-// preserve their exact positive magnitude (`> INT64_MAX`) instead of wrapping to negative `int64_t`.
 class ConstExpr {
 public:
     ConstExpr(std::string_view src, const std::map<std::string, CInt> &env)
@@ -872,7 +923,6 @@ static std::string strip_c_attrs(std::string_view src) {
     strip_kw_clause(s, "__attribute__");
     strip_kw_clause(s, "__declspec");
     strip_kw_clause(s, "_Alignas");
-    // Unwrap C11 `_Atomic(T)` specifier form into `T`.
     for (;;) {
         size_t p = s.find("_Atomic");
         if (p == std::string::npos) break;
@@ -896,7 +946,6 @@ static std::string strip_c_attrs(std::string_view src) {
         }
         break;
     }
-    // Strip common noise tokens: __extension__, __restrict, __restrict__, restrict, inline, __inline__, _Nonnull, _Nullable, FAR, ZEXPORT, etc.
     static const std::set<std::string> kNoise = {
         "__extension__", "__restrict", "__restrict__", "restrict",
         "_Atomic", "__volatile", "__volatile__",
@@ -922,7 +971,6 @@ static std::string strip_c_attrs(std::string_view src) {
                 i = j;
                 continue;
             }
-            // Strip ALL_CAPS export macros sitting before return type / calling convention (e.g. SQLITE_API, SQLITE_APICALL, SQLITE_STDCALL, PNGAPI)
             bool all_upper_macro = false;
             if (w.size() >= 3 && (w.find("_API") != std::string::npos || w.find("EXPORT") != std::string::npos ||
                                   w.find("EXTERN") != std::string::npos || w.find("STDCALL") != std::string::npos ||
@@ -932,7 +980,6 @@ static std::string strip_c_attrs(std::string_view src) {
             }
             if (kNoise.count(w) || all_upper_macro) {
                 if (w == "OF") {
-                    // zlib `OF((args))` -> `(args)`
                     size_t k = j;
                     while (k < s.size() && std::isspace(static_cast<unsigned char>(s[k]))) ++k;
                     if (k + 1 < s.size() && s[k] == '(' && s[k + 1] == '(') {
@@ -983,9 +1030,6 @@ static std::vector<std::string> split_top_level(std::string_view s, char delim) 
     return out;
 }
 
-// Parse a function-pointer declarator like `int (*cmp)(const void *, const void *)`
-// into normalized type `int (*)(const void *, const void *)` and optional name `cmp`.
-// In `struct P` and `const handle_t` the last word is the type, not a parameter name: what precedes it has no type yet.
 static bool ends_in_type_name(std::string_view head) {
     std::string last;
     for (const auto &w : ident_words(head)) {
@@ -1021,11 +1065,9 @@ static bool parse_fnptr_decl(std::string_view raw, std::string &norm_type, std::
     if (rp1 >= s.size()) return false;
     std::string inner = trim_sv(std::string_view(s).substr(lp1 + 1, rp1 - lp1 - 1));
     if (inner.empty() || inner[0] != '*') return false;
-    // Reject array of function pointers `(*fp[4])(...)`
     if (inner.find('[') != std::string::npos) return false;
     size_t k = 1;
     while (k < inner.size() && (inner[k] == '*' || std::isspace(static_cast<unsigned char>(inner[k])))) ++k;
-    // More than one `*` inside `(*...)` is a pointer to a function pointer (`ptr`), not a callback.
     size_t nstars = 0;
     for (char ch : inner) if (ch == '*') ++nstars;
     if (nstars != 1) return false;
@@ -1059,11 +1101,9 @@ static bool parse_fnptr_decl(std::string_view raw, std::string &norm_type, std::
                 clean_args.push_back(p_norm);
                 continue;
             }
-            // Strip trailing parameter name if present
             std::string pt = part;
             size_t br = pt.find('[');
             if (br != std::string::npos) {
-                // `int a[4]` parameter decays to pointer `int *`
                 std::string head = trim_sv(std::string_view(pt).substr(0, br));
                 size_t id_pos = head.size();
                 while (id_pos > 0 && is_identc(head[id_pos - 1])) --id_pos;
@@ -1091,7 +1131,6 @@ static bool parse_fnptr_decl(std::string_view raw, std::string &norm_type, std::
     return true;
 }
 
-// Split a non-fnptr C declaration (`const char *const name[4]`) into `(type, name)`.
 static bool split_c_decl_type_and_name(std::string_view raw,
                                        const std::map<std::string, CInt> &consts,
                                        std::string &type_out,
@@ -1127,7 +1166,6 @@ static bool split_c_decl_type_and_name(std::string_view raw,
         }
     }
 
-    // Handle pointer-to-array `int (*p)[4]` -> opaque pointer (`void *`)
     if (!s.empty() && s.back() == ')' && s.find("(*") != std::string::npos) {
         size_t lp = s.rfind("(*");
         std::string nm = trim_sv(std::string_view(s).substr(lp + 2, s.size() - lp - 3));
@@ -1160,7 +1198,6 @@ static ResolvedCType base_c_type(std::string_view raw, const TargetModel &tm, in
     std::string s = trim_sv(strip_c_attrs(raw));
     if (s.empty()) return {"invalid", {}, {}, {}, 0};
 
-    // Inline C array `T[N]` (including constant expressions and multi-dimensional `T[M][N]`)
     if (s.back() == ']' && s.find('[') != std::string::npos) {
         size_t lb = s.rfind('[');
         std::string elem = trim_sv(std::string_view(s).substr(0, lb));
@@ -1314,7 +1351,6 @@ static void parse_struct_body(const std::string &rec_name,
         while (i < raw_body.size() && (std::isspace(static_cast<unsigned char>(raw_body[i])) || raw_body[i] == ';')) ++i;
         if (i >= raw_body.size()) break;
 
-        // Scan up to matching `;`, tracking nested `{...}`
         size_t start = i;
         int brace_d = 0;
         while (i < raw_body.size()) {
@@ -1331,7 +1367,6 @@ static void parse_struct_body(const std::string &rec_name,
             out.anon.insert(rec_name);
         }
 
-        // Inline nested `struct`/`union` `{ ... } [field];`
         size_t ob = stmt.find('{');
         size_t cb = stmt.rfind('}');
         if (ob != std::string::npos && cb != std::string::npos && cb > ob) {
@@ -1373,7 +1408,6 @@ static void parse_struct_body(const std::string &rec_name,
             continue;
         }
 
-        // Bitfield check (`int a : 3` or `int : 0`)
         size_t colon = stmt.find(':');
         if (colon != std::string::npos && stmt.find('(') == std::string::npos) {
             std::string lhs = trim_sv(std::string_view(stmt).substr(0, colon));
@@ -1385,7 +1419,6 @@ static void parse_struct_body(const std::string &rec_name,
             continue;
         }
 
-        // Split comma-separated declarators (`int x, y;` or `int *a, b[4];`)
         auto parts = split_top_level(stmt, ',');
         if (parts.size() == 1) {
             std::string ftype, fname;
@@ -1394,7 +1427,6 @@ static void parse_struct_body(const std::string &rec_name,
                 fields.emplace_back(fname, ftype);
             }
         } else {
-            // Extract shared base specifier from parts[0] before first `*` or identifier
             std::string p0 = trim_sv(strip_c_attrs(parts[0]));
             std::string t0, n0;
             if (split_c_decl_type_and_name(p0, consts, t0, n0, false) && !n0.empty()) {
@@ -1417,8 +1449,7 @@ static void parse_struct_body(const std::string &rec_name,
     }
     out.structs[rec_name] = std::move(fields);
 }
-
-}  // namespace
+}
 
 bool parse_c_header(std::string_view raw_text,
                     const TargetModel &tm,
@@ -1429,15 +1460,11 @@ bool parse_c_header(std::string_view raw_text,
     err.clear();
     std::string uncommented = strip_include_guard(strip_comments(raw_text));
 
-    // Pass 1: preprocess lines: collect `#define` constants, track `#pragma pack`,
-    // strip `#ifdef __cplusplus` `extern "C" {` / `}`, and reject conditional compilation
-    // directives when `strict_directives` is true.
     std::map<std::string, CInt> const_env;
     std::map<std::string, std::string> obj_macros;
     std::set<std::string> seen_consts;
     std::vector<std::string> clean_lines;
     {
-        // Join `\`-continued lines before scanning directives (`#define` multi-line bodies, etc.)
         std::vector<std::string> raw_lines;
         {
             std::istringstream iss(uncommented);
@@ -1508,7 +1535,6 @@ bool parse_c_header(std::string_view raw_text,
         size_t total_expanded_bytes = 0;
         for (size_t li = 0; li < raw_lines.size(); ++li) {
             std::string t = trim_sv(raw_lines[li]);
-            // Recognize `#ifdef __cplusplus` / `#if defined(__cplusplus)` wrapping `extern "C" {` or `}`
             if (t == "#ifdef __cplusplus" || t == "#if defined(__cplusplus)" || t == "#if defined (__cplusplus)") {
                 size_t j = li + 1;
                 while (j < raw_lines.size() && trim_sv(raw_lines[j]).empty()) ++j;
@@ -1592,7 +1618,6 @@ bool parse_c_header(std::string_view raw_text,
         flat_src.push_back('\n');
     }
 
-    // Strip outer `extern "C" { ... }` blocks if present.
     for (;;) {
         size_t ec = flat_src.find("extern \"C\"");
         if (ec == std::string::npos) break;
@@ -1615,7 +1640,6 @@ bool parse_c_header(std::string_view raw_text,
         flat_src.replace(ec, 10, "extern ");
     }
 
-    // Pass 2: walk top-level statements (`;` or `{...};` or inline function `{...}`).
     struct PendingEnum {
         std::string tag;
         std::string alias;
@@ -1683,7 +1707,6 @@ bool parse_c_header(std::string_view raw_text,
             continue;
         }
 
-        // Scan one top-level item
         size_t start = pos;
         int dp = 0, dc = 0;
         bool saw_brace = false;
@@ -1699,7 +1722,6 @@ bool parse_c_header(std::string_view raw_text,
                 --dc;
                 if (dc == 0 && matching_brace == std::string::npos) {
                     matching_brace = pos;
-                    // Stop at the closing `}` of an inline C function definition (`static inline int f(...) { ... }`).
                     std::string pre = trim_sv(std::string_view(flat_src).substr(start, first_brace - start));
                     if (pre.find('(') != std::string::npos && pre.rfind("typedef", 0) != 0 &&
                         pre.find("struct") == std::string::npos && pre.find("union") == std::string::npos &&
@@ -1725,7 +1747,6 @@ bool parse_c_header(std::string_view raw_text,
             return false;
         }
 
-        // Braced item: struct / union / enum / inline function
         if (saw_brace && first_brace != std::string::npos && matching_brace != std::string::npos) {
             size_t rel_ob = first_brace - start;
             size_t rel_cb = matching_brace - start;
@@ -1734,7 +1755,6 @@ bool parse_c_header(std::string_view raw_text,
             std::string body_raw = item.substr(rel_ob + 1, rel_cb - rel_ob - 1);
             std::string tail_raw = (rel_cb + 1 < item.size()) ? trim_sv(std::string_view(item).substr(rel_cb + 1)) : "";
 
-            // Skip inline C function definitions.
             std::string head_clean = trim_sv(strip_c_attrs(head_raw));
             if (head_clean.find('(') != std::string::npos && head_clean.rfind("typedef", 0) != 0) {
                 continue;
@@ -1809,7 +1829,6 @@ bool parse_c_header(std::string_view raw_text,
                 std::string alias;
                 std::string tail_clean = trim_sv(strip_c_attrs(tail_raw));
                 if (is_td && !tail_clean.empty()) {
-                    // Handle `typedef struct z_stream_s { ... } z_stream, *z_streamp;`
                     for (const auto &tp : split_top_level(tail_clean, ',')) {
                         if (tp.find('*') == std::string::npos && is_valid_ident(tp)) {
                             alias = tp;
@@ -1841,12 +1860,10 @@ bool parse_c_header(std::string_view raw_text,
             continue;
         }
 
-        // Unbraced statement: forward enum with `: base`, `typedef`, opaque `struct Foo;`, or function prototype.
         std::string abi_bad = detect_abi_attr(item);
         std::string clean_item = trim_sv(strip_c_attrs(item));
         if (clean_item.empty()) continue;
 
-        // C23 forward enum `enum Mode : uint8_t;`
         if (clean_item.rfind("enum ", 0) == 0 && clean_item.find(':') != std::string::npos) {
             size_t col = clean_item.find(':');
             auto ew = ident_words(std::string_view(clean_item).substr(0, col));
@@ -1858,7 +1875,6 @@ bool parse_c_header(std::string_view raw_text,
             continue;
         }
 
-        // Typedef
         if (clean_item.rfind("typedef ", 0) == 0 || clean_item.rfind("typedef\t", 0) == 0) {
             std::string rest = trim_sv(std::string_view(clean_item).substr(7));
             std::string fn_t, fn_alias;
@@ -1867,9 +1883,7 @@ bool parse_c_header(std::string_view raw_text,
                 out.fn_typedefs[fn_alias] = fn_t;
                 continue;
             }
-            // Function typedef without pointer: `typedef void *(alloc_func)(void *, unsigned, unsigned);` or `typedef int cb_t(int);`
             if (rest.find('(') != std::string::npos) {
-                // Normalize `typedef ret (*alias)(params)` or `typedef ret (alias)(params)`
                 size_t lp1 = rest.find('(');
                 size_t rp1 = rest.find(')', lp1);
                 if (rp1 != std::string::npos && rest.find('(', rp1) != std::string::npos) {
@@ -1902,7 +1916,6 @@ bool parse_c_header(std::string_view raw_text,
             continue;
         }
 
-        // Opaque forward `struct Foo;` or `union Bar;`
         {
             auto iw = ident_words(clean_item);
             if (clean_item.find('(') == std::string::npos && clean_item.find('*') == std::string::npos &&
@@ -1914,10 +1927,8 @@ bool parse_c_header(std::string_view raw_text,
             }
         }
 
-        // Function prototype `ret name(params)` (also handles function returning fnptr opaque skip cleanly)
         size_t lp = clean_item.find('(');
         if (lp != std::string::npos && clean_item.back() == ')') {
-            // Find matching `(` for trailing `)`
             int d = 0;
             size_t match_lp = clean_item.size();
             for (size_t k = clean_item.size(); k > 0; --k) {
@@ -1931,8 +1942,6 @@ bool parse_c_header(std::string_view raw_text,
                 std::string head = trim_sv(std::string_view(clean_item).substr(0, match_lp));
                 std::string ret_t, fn_name, args_str;
                 if (head.find('(') != std::string::npos) {
-                    // Handle functions returning a function pointer, e.g.
-                    // `void (*signal(int sig, void (*h)(int)))(int)`.
                     if (head.empty() || head.back() != ')') continue;
                     int hd = 0;
                     size_t outer_lp = head.size();
@@ -1975,7 +1984,7 @@ bool parse_c_header(std::string_view raw_text,
                     if (!split_c_decl_type_and_name(head, const_env, ret_t, fn_name, false) || fn_name.empty())
                         continue;
                     if (ret_t.rfind("extern ", 0) == 0) ret_t = trim_sv(std::string_view(ret_t).substr(7));
-                    if (ret_t.rfind("static ", 0) == 0) continue;  // internal static helper declaration
+                    if (ret_t.rfind("static ", 0) == 0) continue;
                     args_str = trim_sv(std::string_view(clean_item).substr(
                         match_lp + 1, clean_item.size() - match_lp - 2));
                 }
@@ -2005,7 +2014,6 @@ bool parse_c_header(std::string_view raw_text,
         }
     }
 
-    // Re-resolve any fixed-underlying `enum E : MyTypedef` after typedefs are populated.
     for (const auto &pe : pending_enums) {
         if (pe.base.empty()) continue;
         std::string sc = derive_enum_scalar(pe.base, pe.packed, pe.members, out, tm);
@@ -2024,13 +2032,11 @@ bool parse_c_header(std::string_view raw_text,
 }
 
 namespace {
-
 static ResolvedCType resolve_c_type_depth(const CDecl *cdecl, std::string_view raw_type, const TargetModel &tm, int depth) {
     if (depth > 32) return {"invalid", {}, {}, {}, 0};
     std::string t = trim_sv(strip_c_attrs(raw_type));
     if (t.empty()) return {"invalid", {}, {}, {}, 0};
 
-    // Inline C array `T[N]` (including constant expressions and multi-dimensional `T[M][N]`)
     if (t.back() == ']' && t.find('[') != std::string::npos) {
         size_t lb = t.rfind('[');
         std::string elem = trim_sv(std::string_view(t).substr(0, lb));
@@ -2072,8 +2078,6 @@ static ResolvedCType resolve_c_type_depth(const CDecl *cdecl, std::string_view r
         if (cdecl->enum_types.count(b.extra)) return {cdecl->enum_types.at(b.extra), {}, {}, {}, 0};
         if (cdecl->typedefs.count(b.extra)) {
             std::string target = cdecl->typedefs.at(b.extra);
-            // In C, `const ptr_alias_t` qualifies the pointer itself (`char *const`),
-            // whereas `typedef const char *cstr_t` already carries `const` in `target`.
             return resolve_c_type_depth(cdecl, target, tm, depth + 1);
         }
         if (cdecl->structs.count(b.extra)) return {"struct", b.extra, {}, {}, 0};
@@ -2083,13 +2087,12 @@ static ResolvedCType resolve_c_type_depth(const CDecl *cdecl, std::string_view r
     }
     if (b.kind == "ptr" && !b.extra.empty()) {
         if (cdecl->enum_types.count(b.extra)) return {"ptr", cdecl->enum_types.at(b.extra), {}, {}, 0};
-        if (cdecl->fn_typedefs.count(b.extra)) return {"ptr", {}, {}, {}, 0};  // pointer to fnptr = opaque `ptr`
+        if (cdecl->fn_typedefs.count(b.extra)) return {"ptr", {}, {}, {}, 0};
         if (cdecl->typedefs.count(b.extra)) {
             const std::string &td = cdecl->typedefs.at(b.extra);
             if (td.find('*') != std::string::npos) {
-                return {"ptr", {}, {}, {}, 0};  // pointer to pointer typedef = multi-level `ptr`
+                return {"ptr", {}, {}, {}, 0};
             }
-            // Check if `const` appeared before `*` on a `char` typedef (e.g. `const charf *`)
             auto tr = resolve_c_type_depth(cdecl, td, tm, depth + 1);
             if (tr.kind == "u8" && is_const_pointee(t, cdecl)) {
                 auto td_w = ident_words(td);
@@ -2102,8 +2105,7 @@ static ResolvedCType resolve_c_type_depth(const CDecl *cdecl, std::string_view r
     }
     return b;
 }
-
-}  // namespace
+}
 
 ResolvedCType resolve_c_type(const CDecl *cdecl, std::string_view raw_type, const TargetModel &tm) {
     return resolve_c_type_depth(cdecl, raw_type, tm, 0);
@@ -2251,8 +2253,8 @@ bool pointee_ok(std::string_view elem,
                 std::string_view cextra,
                 const std::set<std::string> &brat_structs,
                 const TargetModel &tm) {
-    if (elem.empty()) return true;   // plain `ptr`: no promise to keep
-    if (cextra.empty()) return false;   // `void *`, `T **`: the promise cannot be confirmed
+    if (elem.empty()) return true;
+    if (cextra.empty()) return false;
     if (same_brat_width_type(elem, cextra, tm)) return true;
     if (elem == cextra && brat_structs.count(std::string(elem))) return true;
     if ((elem == "u8" && cextra == "i8") || (elem == "i8" && cextra == "u8")) return true;
@@ -2309,7 +2311,7 @@ static std::optional<RecordLayout> pack_record_slots(
     rl.slots = std::move(slots);
     return rl;
 }
-}  // namespace
+}
 
 std::map<std::string, RecordLayout> compute_brat_struct_layout(
     const std::map<std::string, std::vector<std::pair<std::string, std::string>>> &structs,
@@ -2421,7 +2423,6 @@ std::map<std::string, RecordLayout> compute_c_struct_layout(const CDecl &cdecl,
         items.reserve(fields.size());
         for (const auto &[fnm, ctype] : fields) {
             auto rc = resolve_c_type(&cdecl, ctype, tm);
-            // Multi-dimensional C array `int m[2][3]`
             std::optional<std::pair<int64_t, int64_t>> sa;
             if (ctype.find('[') != std::string::npos && ctype.back() == ']') {
                 int64_t mult = 1;
@@ -2473,7 +2474,7 @@ std::set<std::string> platform_width_uses(const CDecl &cdecl) {
         auto ws = ident_words(ct);
         int longs = 0;
         for (const auto &w : ws) if (w == "long") ++longs;
-        if (longs == 1) return true;  // `long` / `unsigned long` (NOT `long long`!)
+        if (longs == 1) return true;
         for (const auto &w : ws) {
             if (w != "long" && kDriftWords.count(w)) return true;
             auto it = cdecl.typedefs.find(w);
@@ -2493,8 +2494,5 @@ std::set<std::string> platform_width_uses(const CDecl &cdecl) {
     }
     return res;
 }
-
-}  // namespace native_ffi
-
-
+}
 

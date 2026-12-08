@@ -1,8 +1,3 @@
-// Concurrency sharing and capture rules.
-//
-// Two refusals, both about the heap graph rather than about mutability:
-// an insert that closes a reference cycle, and a `spawn` write that the parent
-// can reach before a `join_all()`.
 #pragma once
 
 #include <string>

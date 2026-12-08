@@ -1,0 +1,22 @@
+import std.proc
+
+fn main() -> i64 {
+  let echo = unwrap(proc.run("/bin/echo", ["a", "b"]))
+  assert(echo["code"] == 0)
+  assert(echo["out"] == "a b\n")
+
+  assert(is_err(proc.run("/bin/sh", ["-c", "echo no"])))
+  assert(is_err(proc.run("echo", ["a"])))
+  assert(is_err(proc.run("/bin/../bin/echo", ["a"])))
+  assert(is_err(proc.run("/bin/echo ", ["a"])))
+  assert(is_err(proc.run("/bin/ech", ["a"])))
+
+  let env = unwrap(proc.run("/usr/bin/env", []))
+  assert(env["out"].contains("SMOKE_VISIBLE=shown"))
+  assert(!env["out"].contains("SMOKE_SECRET_TOKEN"))
+  assert(!env["out"].contains("hidden"))
+
+  let slow = proc.run_timeout("/bin/echo", ["x".repeat(1000)], 5000)
+  assert(is_ok(slow))
+  return 0
+}

@@ -1,3 +1,4 @@
+#include "ascii.h"
 #include "pkg_io.h"
 
 #include <algorithm>
@@ -47,9 +48,7 @@
 #endif
 
 namespace pkg_io {
-
 namespace {
-
 constexpr std::array<uint32_t, 64> kShaK = {
     0x428a2f98u, 0x71374491u, 0xb5c0fbcfu, 0xe9b5dba5u, 0x3956c25bu, 0x59f111f1u, 0x923f82a4u, 0xab1c5ed5u,
     0xd807aa98u, 0x12835b01u, 0x243185beu, 0x550c7dc3u, 0x72be5d74u, 0x80deb1feu, 0x9bdc06a7u, 0xc19bf174u,
@@ -278,8 +277,7 @@ struct HuffTree {
         return false;
     }
 };
-
-}  // namespace
+}
 
 std::string sha256_hex(std::string_view data) {
     Sha256 st;
@@ -628,7 +626,6 @@ bool gunzip(std::string_view gz, std::string &out, size_t max_out, std::string &
 }
 
 namespace {
-
 bool parse_tar_uint(const uint8_t *field, size_t len, uint64_t &val) {
     if (len > 0 && (field[0] & 0x80u)) {
         if (field[0] != 0x80u) return false;
@@ -705,8 +702,7 @@ bool parse_pax_records(std::string_view data,
     }
     return true;
 }
-
-}  // namespace
+}
 
 bool extract_targz_raw(std::string_view gz_bytes,
                        std::vector<TarMember> &members,
@@ -725,7 +721,6 @@ bool extract_targz_raw(std::string_view gz_bytes,
     size_t total_payload = 0;
     std::set<std::string> seen_paths;
 
-    std::string global_pax_path;
     std::string next_longname;
     std::string next_pax_path;
     bool next_has_link = false;
@@ -818,7 +813,6 @@ bool extract_targz_raw(std::string_view gz_bytes,
         std::string name;
         if (!next_pax_path.empty()) name = next_pax_path;
         else if (!next_longname.empty()) name = next_longname;
-        else if (!global_pax_path.empty()) name = global_pax_path;
         else {
             const std::string base = tar_cstr(hdr, 100);
             const bool is_ustar = std::memcmp(hdr + 257, "ustar", 5) == 0;
@@ -900,12 +894,13 @@ bool extract_targz_raw(std::string_view gz_bytes,
 }
 
 namespace {
-
 int hex_nibble(char c) {
     if (c >= '0' && c <= '9') return c - '0';
     if (c >= 'a' && c <= 'f') return 10 + (c - 'a');
     if (c >= 'A' && c <= 'F') return 10 + (c - 'A');
     return -1;
+}
+
 }
 
 std::string percent_decode(std::string_view s) {
@@ -926,6 +921,8 @@ std::string percent_decode(std::string_view s) {
     return out;
 }
 
+namespace {
+
 struct ParsedUrl {
     std::string scheme;
     std::string host;
@@ -940,7 +937,7 @@ bool parse_http_url(std::string_view url, ParsedUrl &out, std::string &err) {
         return false;
     }
     out.scheme = std::string(url.substr(0, sep));
-    for (char &c : out.scheme) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    out.scheme = ascii_lower(out.scheme);
     if (out.scheme != "http" && out.scheme != "https") {
         err = "unsupported URL scheme in " + std::string(url);
         return false;
@@ -1035,6 +1032,7 @@ std::string resolve_redirect_url(const ParsedUrl &base, std::string_view loc) {
     std::string dir = base.target;
     const size_t q = dir.find('?');
     if (q != std::string::npos) dir.resize(q);
+    if (!loc.empty() && loc.front() == '?') return origin + dir + std::string(loc);
     const size_t sl = dir.rfind('/');
     dir = (sl == std::string::npos) ? "/" : dir.substr(0, sl + 1);
     return origin + dir + std::string(loc);
@@ -1230,7 +1228,7 @@ bool fetch_http_single(const ParsedUrl &u,
     const std::wstring wtarget = to_wide(u.target);
     void *hconn = wapi.Connect(hsess, whost.c_str(), u.port, 0);
     if (!hconn) { wapi.CloseHandle(hsess); err = "WinHttpConnect failed"; return false; }
-    const DWORD req_flags = (u.scheme == "https") ? 0x00800000u /* WINHTTP_FLAG_SECURE */ : 0u;
+    const DWORD req_flags = (u.scheme == "https") ? 0x00800000u  : 0u;
     void *hreq = wapi.OpenRequest(hconn, L"GET", wtarget.c_str(), nullptr, nullptr, nullptr, req_flags);
     if (!hreq) {
         wapi.CloseHandle(hconn); wapi.CloseHandle(hsess);
@@ -1242,7 +1240,6 @@ bool fetch_http_single(const ParsedUrl &u,
         wapi.CloseHandle(hconn);
         wapi.CloseHandle(hsess);
     };
-    // WINHTTP_OPTION_DISABLE_FEATURE = 63, WINHTTP_DISABLE_REDIRECTS = 2
     DWORD dis_redir = 0x00000002u;
     if (!wapi.SetOption(hreq, 63u, &dis_redir, sizeof(dis_redir))) {
         close_all();
@@ -1254,20 +1251,23 @@ bool fetch_http_single(const ParsedUrl &u,
         err = "WinHTTP request failed";
         return false;
     }
-    // Re-check actual connected peer address via WINHTTP_OPTION_CONNECTION_INFO (73) against DNS rebinding.
+    constexpr DWORD kWinHttpOptionConnectionInfo = 93u;
     WinHttpConnInfo ci {};
     ci.cbSize = sizeof(ci);
     DWORD ci_len = sizeof(ci);
-    if (wapi.QueryOption(hreq, 73u, &ci, &ci_len)) {
-        bool peer_non_pub = false, peer_always_blk = false;
-        classify_sockaddr(reinterpret_cast<const struct sockaddr *>(&ci.RemoteAddress),
-                          peer_non_pub, peer_always_blk);
-        if (peer_non_pub) any_internal = true;
-        if (!allow_internal && (peer_always_blk || (block_internal && peer_non_pub))) {
-            close_all();
-            err = "refusing connection to non-public peer address for " + u.host;
-            return false;
-        }
+    if (!wapi.QueryOption(hreq, kWinHttpOptionConnectionInfo, &ci, &ci_len)) {
+        close_all();
+        err = "cannot verify peer address for " + u.host;
+        return false;
+    }
+    bool peer_non_pub = false, peer_always_blk = false;
+    classify_sockaddr(reinterpret_cast<const struct sockaddr *>(&ci.RemoteAddress),
+                      peer_non_pub, peer_always_blk);
+    if (peer_non_pub) any_internal = true;
+    if (!allow_internal && (peer_always_blk || (block_internal && peer_non_pub))) {
+        close_all();
+        err = "refusing connection to non-public peer address for " + u.host;
+        return false;
     }
     if (connected_internal_out) *connected_internal_out = any_internal;
 
@@ -1281,7 +1281,6 @@ bool fetch_http_single(const ParsedUrl &u,
     if (status_out == 301 || status_out == 302 || status_out == 303 ||
         status_out == 307 || status_out == 308) {
         DWORD loc_bytes = 0;
-        // WINHTTP_QUERY_LOCATION = 33
         wapi.QueryHeaders(hreq, 33u, nullptr, nullptr, &loc_bytes, nullptr);
         if (loc_bytes > 0 && loc_bytes < 16384u) {
             std::wstring wloc(loc_bytes / sizeof(wchar_t) + 1, L'\0');
@@ -1576,7 +1575,7 @@ bool fetch_http_single(const ParsedUrl &u,
                 ossl->SSL_CTX_load_verify_locations(ssl_ctx, (ca_file && *ca_file) ? ca_file : nullptr,
                                                     (ca_dir && *ca_dir) ? ca_dir : nullptr);
         }
-        ossl->SSL_CTX_set_verify(ssl_ctx, 1 /* SSL_VERIFY_PEER */, nullptr);
+        ossl->SSL_CTX_set_verify(ssl_ctx, 1 , nullptr);
         ssl = ossl->SSL_new(ssl_ctx);
         if (!ssl) {
             cleanup();
@@ -1589,7 +1588,6 @@ bool fetch_http_single(const ParsedUrl &u,
         const bool is_ip = (inet_pton(AF_INET, u.host.c_str(), &ip4) == 1) ||
                            (inet_pton(AF_INET6, u.host.c_str(), &ip6) == 1);
         if (!is_ip) {
-            // SSL_CTRL_SET_TLSEXT_HOSTNAME = 55, TLSEXT_NAMETYPE_host_name = 0
             ossl->SSL_ctrl(ssl, 55, 0, const_cast<char *>(u.host.c_str()));
         }
         bool host_ok = false;
@@ -1647,6 +1645,7 @@ bool fetch_http_single(const ParsedUrl &u,
     bool has_cl = false;
     size_t content_len = 0;
     bool chunked = false;
+    int interim_count = 0;
 
     while (true) {
         const ssize_t r = ssl ? ossl->SSL_read(ssl, buf, sizeof(buf))
@@ -1659,7 +1658,7 @@ bool fetch_http_single(const ParsedUrl &u,
         }
         if (r == 0) break;
         raw.append(buf, static_cast<size_t>(r));
-        if (hdr_end == std::string::npos) {
+        while (hdr_end == std::string::npos) {
             const size_t pos = raw.find("\r\n\r\n");
             if (pos == std::string::npos) {
                 if (raw.size() > 65536) {
@@ -1667,7 +1666,7 @@ bool fetch_http_single(const ParsedUrl &u,
                     err = "HTTP response headers exceed 64 KiB";
                     return false;
                 }
-                continue;
+                break;
             }
             hdr_end = pos + 4;
             const std::string_view hdr_block(raw.data(), pos);
@@ -1700,7 +1699,7 @@ bool fetch_http_single(const ParsedUrl &u,
                 const size_t col = hl.find(':');
                 if (col == std::string_view::npos) continue;
                 std::string k(hl.substr(0, col));
-                for (char &ch : k) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                k = ascii_lower(k);
                 std::string_view v = hl.substr(col + 1);
                 while (!v.empty() && (v.front() == ' ' || v.front() == '\t')) v.remove_prefix(1);
                 while (!v.empty() && (v.back() == ' ' || v.back() == '\t')) v.remove_suffix(1);
@@ -1731,7 +1730,7 @@ bool fetch_http_single(const ParsedUrl &u,
                     content_len = parsed;
                 } else if (k == "transfer-encoding") {
                     std::string lv(v);
-                    for (char &ch : lv) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+                    lv = ascii_lower(lv);
                     if (lv.find("chunked") != std::string::npos) chunked = true;
                 }
             }
@@ -1740,9 +1739,28 @@ bool fetch_http_single(const ParsedUrl &u,
                 err = "HTTP response sets both Content-Length and Transfer-Encoding";
                 return false;
             }
+            if (status_out == 101) {
+                cleanup();
+                err = "HTTP 101 Switching Protocols is not supported";
+                return false;
+            }
+            if (status_out >= 100 && status_out < 200) {
+                if (++interim_count > 16) {
+                    cleanup();
+                    err = "too many interim HTTP responses";
+                    return false;
+                }
+                raw.erase(0, hdr_end);
+                hdr_end = std::string::npos;
+                status_out = 0;
+                location_out.clear();
+                has_cl = false;
+                content_len = 0;
+                chunked = false;
+            }
         }
         if (hdr_end != std::string::npos) {
-            if (status_out == 204 || status_out == 304 || (status_out >= 100 && status_out < 200)) break;
+            if (status_out == 204 || status_out == 304) break;
             const size_t body_so_far = raw.size() - hdr_end;
             if (!chunked && body_so_far > max_bytes) {
                 cleanup();
@@ -1762,7 +1780,7 @@ bool fetch_http_single(const ParsedUrl &u,
         err = "incomplete HTTP response headers from " + u.host;
         return false;
     }
-    if (status_out == 204 || status_out == 304 || (status_out >= 100 && status_out < 200)) {
+    if (status_out == 204 || status_out == 304) {
         body_out.clear();
         return true;
     }
@@ -1786,9 +1804,8 @@ bool fetch_http_single(const ParsedUrl &u,
     return true;
 }
 
-#endif  // !_WIN32
-
-}  // namespace
+#endif
+}
 
 bool fetch_url(const std::string &url,
                std::string &out_bytes,
@@ -1800,7 +1817,7 @@ bool fetch_url(const std::string &url,
     out_bytes.clear();
     if (connected_internal_out) *connected_internal_out = false;
     std::string scheme_low = url.substr(0, std::min<size_t>(url.size(), 8));
-    for (char &c : scheme_low) c = static_cast<char>(std::tolower(static_cast<unsigned char>(c)));
+    scheme_low = ascii_lower(scheme_low);
 
     if (scheme_low.rfind("file:", 0) == 0) {
         if (!allow_file) {
@@ -1863,12 +1880,6 @@ bool fetch_url(const std::string &url,
     bool started_https = false;
     std::string init_host;
     bool init_internal = false;
-    auto low_ascii = [](std::string_view sv) {
-        std::string r(sv);
-        std::transform(r.begin(), r.end(), r.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-        return r;
-    };
     for (int hop = 0; hop <= 5; ++hop) {
         ParsedUrl pu;
         std::string perr;
@@ -1878,7 +1889,7 @@ bool fetch_url(const std::string &url,
         }
         if (hop == 0) {
             started_https = (pu.scheme == "https");
-            init_host = low_ascii(pu.host);
+            init_host = ascii_lower(pu.host);
         } else if (started_https && pu.scheme != "https") {
             err = "fetch " + url + ": refusing HTTPS downgrade redirect to " + cur_url;
             return false;
@@ -1887,7 +1898,7 @@ bool fetch_url(const std::string &url,
         }
         const bool block_internal = (hop == 0)
                                         ? block_internal_root
-                                        : (block_internal_root || low_ascii(pu.host) != init_host || !init_internal);
+                                        : (block_internal_root || ascii_lower(pu.host) != init_host || !init_internal);
         int status = 0;
         std::string loc, body, herr;
         bool conn_internal = false;
@@ -2090,7 +2101,6 @@ std::filesystem::path self_exe_path(const char *arg0, bool fallback_abs) {
 
 #if defined(_WIN32)
 namespace {
-
 std::wstring win_utf8_to_wide(std::string_view s) {
     const int wn = MultiByteToWideChar(CP_UTF8, 0, s.data(), static_cast<int>(s.size()), nullptr, 0);
     std::wstring w(static_cast<size_t>(std::max(0, wn)), L'\0');
@@ -2120,8 +2130,7 @@ std::wstring win_quote_arg(std::string_view arg) {
     out.push_back(L'"');
     return out;
 }
-
-}  // namespace
+}
 #endif
 
 ProcResult run_proc(const std::vector<std::string> &args, const ProcOptions &opts) {
@@ -2539,7 +2548,6 @@ ProcResult run_proc(const std::vector<std::string> &args, const ProcOptions &opt
                 wait_failed = true;
             }
         } else if (pr == 0) {
-            // Direct child already exited and pipes stayed silent: close orphaned fds.
             if (out_open) { close(out_pipe[0]); out_open = false; }
             if (err_open) { close(err_pipe[0]); err_open = false; }
             break;
@@ -2578,5 +2586,4 @@ ProcResult run_proc(const std::vector<std::string> &args, const ProcOptions &opt
     return res;
 #endif
 }
-
-}  // namespace pkg_io
+}

@@ -1,0 +1,25 @@
+fn sum_to(n: i64) -> i64 {
+  let mut total = 0
+  for i in 0..n {
+    total = total + i
+  }
+  return total
+}
+
+fn main() -> i64 {
+  let results = chan(8)
+  scope {
+    for n in [100, 200, 300] {
+      spawn {
+        results.send(sum_to(n))
+      }
+    }
+  }
+  let mut sums = []
+  for _ in 0..3 {
+    sums.push(results.recv())
+  }
+  sums.sort()
+  print(sums)
+  return 0
+}

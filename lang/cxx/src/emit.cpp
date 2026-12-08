@@ -1,20 +1,18 @@
-// The C emitter: BRAT's tree becomes C that links against crt.h.
-//
-// This is BRAT's only C emitter. Its output is a compatibility surface for
-// generated programs and tests, so construction order is deliberately stable.
 
 #include <stdexcept>
 
+#include "ascii.h"
 #include "emit.h"
 
 #include "builtins.h"
+#include "ffi_cdecl.h"
 #include "ir.h"
 
-// The typer's ABI helpers: a callback slot is refused with the same rule here.
 #include "check.h"
 
 #include <algorithm>
 #include <cctype>
+#include <cmath>
 #include <cstdint>
 #include <charconv>
 #include <cstdlib>
@@ -33,11 +31,9 @@
 
 namespace codegen {
 namespace {
-
 using StmtList = std::vector<const Stmt *>;
 using ExprList = std::vector<const Expr *>;
 using Names = std::set<std::string>;
-
 
 [[maybe_unused]] inline void app(std::string &o, const std::string &s) { o += s; }
 [[maybe_unused]] inline void app(std::string &o, const char *s) { o += s; }
@@ -48,7 +44,6 @@ using Names = std::set<std::string>;
 [[maybe_unused]] inline void app(std::string &o, long long v) { o += std::to_string(v); }
 [[maybe_unused]] inline void app(std::string &o, unsigned long long v) { o += std::to_string(v); }
 
-// Variadic string concatenation helper for C emission.
 template <class... T> std::string cat(T &&...t) {
     std::string o;
     (app(o, std::forward<T>(t)), ...);
@@ -63,128 +58,23 @@ const std::set<std::string> C_KW = {
     "volatile", "while",
 };
 
-// `b_` + a C-safe spelling of a BRAT name.
 std::string lower(std::string s) {
     for (char &c : s)
         if (c >= 'A' && c <= 'Z') c = static_cast<char>(c - 'A' + 'a');
     return s;
 }
 
-// Normalize empty `else {}` blocks.
 const Stmt *real_else(const Stmt &s) {
     if (!s.els) return nullptr;
     if (s.els->k == SK::Block && s.els->body.empty()) return nullptr;
     return s.els.get();
 }
 
-// The head of a dotted name: what a `let a.b` binds.
 std::string head_of(const std::string &name) { return name.substr(0, name.find('.')); }
 
-// A parameter list for the bodies that take none: a defer, a spawn.
 const std::vector<Param> &no_params() {
     static const std::vector<Param> empty;
     return empty;
-}
-
-ExprP clone(const Expr &e);
-StmtP clone_stmt(const Stmt &s);
-
-ExprP clone(const Expr &e) {
-    auto c = std::make_unique<Expr>();
-    c->k = e.k;
-    c->i = e.i;
-    c->f = e.f;
-    c->is_float = e.is_float;
-    c->flag = e.flag;
-    c->a = e.a;
-    c->b = e.b;
-    c->names = e.names;
-    for (const auto &k : e.kids) c->kids.push_back(clone(*k));
-    if (e.fn) {
-        auto f = std::make_unique<FnDecl>();
-        f->name = e.fn->name;
-        f->ret = e.fn->ret;
-        f->tparams = e.fn->tparams;
-        for (const auto &p : e.fn->params) {
-            Param q;
-            q.name = p.name;
-            q.mode = p.mode;
-            q.ann = p.ann;
-            q.def = p.def ? clone(*p.def) : nullptr;
-            f->params.push_back(std::move(q));
-        }
-        for (const auto &b : e.fn->body) f->body.push_back(clone_stmt(*b));
-        c->fn = std::move(f);
-    }
-    return c;
-}
-
-FnDecl clone_fn(const FnDecl &f);
-
-StmtP clone_stmt(const Stmt &s) {
-    auto c = std::make_unique<Stmt>();
-    c->k = s.k;
-    c->line = s.line;
-    c->a = s.a;
-    c->ann = s.ann;
-    c->mut = s.mut;
-    c->konst = s.konst;
-    c->from_match = s.from_match;
-    c->pat_uncond = s.pat_uncond;
-    c->pat_arity = s.pat_arity;
-    if (s.e1) c->e1 = clone(*s.e1);
-    if (s.e2) c->e2 = clone(*s.e2);
-    if (s.e3) c->e3 = clone(*s.e3);
-    for (const auto &b : s.body) c->body.push_back(clone_stmt(*b));
-    for (const auto &b : s.body2) c->body2.push_back(clone_stmt(*b));
-    if (s.els) c->els = clone_stmt(*s.els);
-    for (const auto &p : s.params) {
-        Param q;
-        q.name = p.name;
-        q.mode = p.mode;
-        q.ann = p.ann;
-        q.def = p.def ? clone(*p.def) : nullptr;
-        c->params.push_back(std::move(q));
-    }
-    c->names = s.names;
-    c->variants = s.variants;
-    for (const auto &f : s.fns) c->fns.push_back(clone_fn(f));
-    c->sigs = s.sigs;
-    c->fields = s.fields;
-    c->opt1 = s.opt1;
-    c->ext.lib = s.ext.lib;
-    c->ext.name = s.ext.name;
-    c->ext.ret = s.ext.ret;
-    c->ext.varargs = s.ext.varargs;
-    c->ext.owned = s.ext.owned;
-    c->ext.checked = s.ext.checked;
-    c->ext.effects = s.ext.effects;
-    for (const auto &p : s.ext.params) {
-        Param q;
-        q.name = p.name;
-        q.mode = p.mode;
-        q.ann = p.ann;
-        q.def = p.def ? clone(*p.def) : nullptr;
-        c->ext.params.push_back(std::move(q));
-    }
-    return c;
-}
-
-FnDecl clone_fn(const FnDecl &s) {
-    FnDecl f;
-    f.name = s.name;
-    f.ret = s.ret;
-    f.tparams = s.tparams;
-    for (const auto &p : s.params) {
-        Param q;
-        q.name = p.name;
-        q.mode = p.mode;
-        q.ann = p.ann;
-        q.def = p.def ? clone(*p.def) : nullptr;
-        f.params.push_back(std::move(q));
-    }
-    for (const auto &b : s.body) f.body.push_back(clone_stmt(*b));
-    return f;
 }
 
 std::string cname(const std::string &n0) {
@@ -204,19 +94,13 @@ std::string cname(const std::string &n0) {
     return "b_" + n;
 }
 
-// C name of an FFI struct or member. The source name is used as written because
-// the layout must match the library's, but a C keyword or a name the runtime
-// already declares (`Val`) cannot be spelled in generated C, so every such name
-// gets the same prefix. `b_` names are all taken by cname, so it cannot meet one.
 std::string ffi_c(const std::string &n) { return "bf_" + n; }
 
-// Integer widths whose C result widens to `int64_t` on the way back.
 bool ffi_int_result(const std::string &t) {
     static const std::set<std::string> s = {"i8", "u8", "i16", "u16", "i32", "u32", "i64"};
     return s.count(t) > 0;
 }
 
-// Single mapping from BRAT FFI scalar names to C types; unknown widths are rejected.
 static const std::map<std::string, std::string> &ffi_scalar_c() {
     static const std::map<std::string, std::string> t = {
         {"bool", "_Bool"},
@@ -231,17 +115,10 @@ static const std::map<std::string, std::string> &ffi_scalar_c() {
     return t;
 }
 
-// A traced statement names its file by the full path, in one spelling on every
-// system. The working directory stays out of it so that the emitted C, and the
-// run cache keyed by it, is the same wherever `brat` is started; the runtime
-// shortens the path when it prints it.
 static std::string trace_path(const std::string &file) {
     return std::filesystem::path(file).generic_string();
 }
 
-// C literal body for a string: escapes only what has to be escaped. Bytes above
-// 0x7F are hex-escaped one UTF-8 character at a time, and a hex escape is
-// greedy, so each character is closed off with `""`.
 std::string clit(const std::string &s) {
     std::string o;
     for (size_t i = 0; i < s.size(); i++) {
@@ -257,10 +134,6 @@ std::string clit(const std::string &s) {
         } else if (c == '\t') {
             o += "\\t";
         } else if (c == '?') {
-            // A trigraph: under strict ISO C `??/` is a backslash, so a literal
-            // holding `??/` would not mean what it says. Adjacent literals are
-            // one literal, so splitting the character keeps its bytes and stops
-            // the pair from forming.
             o += "?\"\"";
         } else if (c >= 32 && c < 127) {
             o.push_back(static_cast<char>(c));
@@ -275,10 +148,6 @@ std::string clit(const std::string &s) {
     return o;
 }
 
-// `_cstr_path`: the two characters that can end the literal, and nothing else.
-// The backslash is escaped first, so a path holding `\n` does not reach C as a
-// newline escape; a byte above 0x7F is left as it is, because a UTF-8 path is
-// valid inside a C literal while a hex escape would change its bytes.
 std::string cstr_path(const std::string &p) {
     std::string o;
     for (size_t i = 0; i < p.size(); i++) {
@@ -293,7 +162,6 @@ std::string cstr_path(const std::string &p) {
     return o;
 }
 
-// The C temp behind `vvecv(_v1)` / `vstruct(_m2)`, or empty.
 std::optional<std::string> container_tmp(const std::string &val) {
     for (const char *pre : {"vvecv(", "vstruct("}) {
         std::string p(pre);
@@ -305,32 +173,26 @@ std::optional<std::string> container_tmp(const std::string &val) {
     return std::nullopt;
 }
 
-// The C temp that owns a value an operand built, if the operand built one. Only a
-// call: a container literal's temp is a `Vec *`, released by the code that built
-// it, and `vdrop_temp` takes a `Val`.
 std::optional<std::string> owned_temp(const Expr &e, const std::string &val) {
     if (e.k == EK::Call || e.k == EK::MCall || e.k == EK::Closure ||
         e.k == EK::Idx || e.k == EK::Field || e.k == EK::Quest)
         return (!val.empty() && val[0] == '_') ? std::optional<std::string>(val) : std::nullopt;
-    // `"a" + "b" == "ab"`: the `+` binds its result to a temp, and the comparison
-    // that consumes it is the end of its life -- nobody else names it. Only `+`:
-    // `-`, `*`, `/` and `%` answer with numbers, which are no heap value.
     if (e.k == EK::Bin && e.a == "+")
         return (!val.empty() && val[0] == '_') ? std::optional<std::string>(val) : std::nullopt;
     return std::nullopt;
 }
 
+void flatten_blocks(const std::vector<StmtP> &v, StmtList &out) {
+    for (const auto &s : v) {
+        if (s->k == SK::Block) flatten_blocks(s->body, out);
+        else out.push_back(s.get());
+    }
+}
 
 StmtList view(const std::vector<StmtP> &v) {
     StmtList o;
-    for (const auto &s : v) {
-        if (s->k == SK::Block) {
-            StmtList sub = view(s->body);
-            o.insert(o.end(), sub.begin(), sub.end());
-        } else {
-            o.push_back(s.get());
-        }
-    }
+    o.reserve(v.size());
+    flatten_blocks(v, o);
     return o;
 }
 
@@ -340,7 +202,6 @@ ExprList ptrs(const std::vector<ExprP> &v, size_t from = 0) {
     return o;
 }
 
-// The `.` name of a var/field chain, when the expression is one.
 std::optional<std::string> name_path(const Expr &e) {
     if (e.k == EK::Var) return e.a;
     if (e.k == EK::Field) {
@@ -364,7 +225,6 @@ void expr_vars(const Expr &e, Names &acc) {
     }
 }
 
-// The names a statement binds anywhere below it.
 void stmt_vars(const Stmt &s, Names &acc) {
     switch (s.k) {
     case SK::Let: case SK::LetTmp:
@@ -408,9 +268,6 @@ void stmt_vars(const Stmt &s, Names &acc) {
     }
 }
 
-// Every name a statement list mentions as a value: what a `spawn` child must
-// copy so that it holds the frame the parent had at the launch. Iterative --
-// a flat `1+1+...+1` chain is a tree thousands deep, and this walk runs on it.
 void refs_in_stmt(const Stmt &s, Names &acc);
 
 void refs_in_expr(const Expr *e, Names &acc) {
@@ -423,7 +280,6 @@ void refs_in_expr(const Expr *e, Names &acc) {
             acc.insert(cur->a.substr(0, cur->a.find('.')));
             continue;
         }
-        // The callee may be a binding that holds a closure.
         if (cur->k == EK::Call) acc.insert(cur->a.substr(0, cur->a.find('.')));
         for (const auto &kid : cur->kids)
             if (kid) stack.push_back(kid.get());
@@ -433,8 +289,6 @@ void refs_in_expr(const Expr *e, Names &acc) {
     }
 }
 
-// Names a body binds itself: `let`, and the variables of a `for`. A parameter
-// next to one of these shadows a script-level binding of the same name.
 void bound_in(const StmtList &body, Names &acc) {
     std::vector<const Stmt *> stack(body.begin(), body.end());
     while (!stack.empty()) {
@@ -464,14 +318,9 @@ void refs_in(const StmtList &body, Names &acc) {
 }
 
 void refs_in_stmt(const Stmt &s, Names &acc) {
-    for (const ExprP *e : {&s.e1, &s.e2, &s.e3})
-        if (*e) refs_in_expr(e->get(), acc);
+    each_stmt_expr(s, [&](const Expr &e) { refs_in_expr(&e, acc); });
     if (!s.a.empty() && s.k == SK::Set) acc.insert(s.a.substr(0, s.a.find('.')));
-    if (s.els) refs_in_stmt(*s.els, acc);
-    for (const auto &b : s.body)
-        if (b) refs_in_stmt(*b, acc);
-    for (const auto &b : s.body2)
-        if (b) refs_in_stmt(*b, acc);
+    each_child_stmt(s, [&](const Stmt &c) { refs_in_stmt(c, acc); });
     for (const auto &p : s.params)
         if (p.def) refs_in_expr(p.def.get(), acc);
     for (const auto &f : s.fns) {
@@ -486,7 +335,6 @@ void collect_vars(const StmtList &body, Names &acc) {
     for (const Stmt *s : body) stmt_vars(*s, acc);
 }
 
-// In source order, duplicates included: that is the order blocks release in.
 std::vector<std::string> block_let_names(const StmtList &body) {
     std::vector<std::string> out;
     for (const Stmt *s : body)
@@ -494,29 +342,21 @@ std::vector<std::string> block_let_names(const StmtList &body) {
     return out;
 }
 
-
 bool block_defers(const StmtList &body) {
     for (const Stmt *s : body)
         if (s->k == SK::Defer) return true;
     return false;
 }
 
-// A binding as the emitter sees it: the C name, and what its death means.
 enum class Own { Copy, Borrow, Owned };
 
 struct Sym {
     std::string cn;
     Own own = Own::Copy;
-    // The element of a `ptr[T]` binding: "" for a plain `ptr`, the struct or
-    // scalar name otherwise. `p[i]` reads through it, so a dereference needs no
-    // second argument and no string type name.
     std::string ptr;
-    // The element of a `slice[T]` binding: a window over C records needs the
-    // layout to hand back a record instead of an address.
     std::string elem;
 };
 
-// One entry in `fns`: either a function body or an enum constructor.
 struct FnEntry {
     const FnDecl *decl = nullptr;
     std::string ctor_tag;
@@ -546,8 +386,6 @@ struct Closure {
     std::map<std::string, std::string> alias = {};
 };
 
-// What a `?` leaves the function with: 'R' under `-> Result[...]`, 'O' under
-// `-> Option[...]`, 0 when the function declares neither.
 static char early_ret_ann(const std::optional<std::string> &ret) {
     if (!ret) return 0;
     size_t i = 0;
@@ -570,16 +408,11 @@ struct Cb {
     std::vector<std::string> params;
 };
 
-// A value and the statements that must run before it.
 struct V {
     std::vector<std::string> pre;
     std::string val;
 };
 
-// The names a call through which hands back an owned value: the fns of the
-// program, and the locals and captures of the fn being emitted. Both halves
-// are shared with the cache `heap_returns()` keeps, so a caller that holds
-// one across more emission keeps the names it was given.
 struct HeapNames {
     std::shared_ptr<const std::set<std::string>> prog, local;
     size_t count(const std::string &name) const {
@@ -587,10 +420,6 @@ struct HeapNames {
     }
 };
 
-// Methods whose result is a heap value the caller owns. `parse_int` and
-// `parse_float` answer with an `Ok`/`Err` tag, which is as much a heap value as a
-// string: left out, `print("8080".parse_int()?)` dropped the payload and kept the
-// tag, 152 bytes a run.
 const std::set<std::string> HEAP_METHODS = {
     "upper", "lower", "trim", "replace", "repeat", "copy", "join", "split",
     "split_once", "lines", "chars", "slice", "map", "filter", "keys", "vals",
@@ -599,10 +428,6 @@ const std::set<std::string> HEAP_METHODS = {
     "min", "max", "first", "last", "get", "find", "set", "sort_by",
 };
 
-// Builtins that hand back a fresh value the caller owns: a new vector, a new
-// string, or an Ok/Err tag built on the spot. Missing one of these is not a
-// type error anywhere -- it just means the binding is classified as an alias,
-// never released, and LeakSanitizer reports it once per call. `args()` did.
 const std::string LOCAL_BINDING_PREFIX = "\x01local:";
 
 const std::set<std::string> HEAP_CALLS = {
@@ -652,7 +477,7 @@ struct Emitter {
     std::set<std::string> enums;
     std::set<std::string> exported;
     std::vector<std::string> *no_c_symbol = nullptr;
-    bool fn_defers = false;            // the function being emitted registered a `defer`
+    bool fn_defers = false;
     std::map<std::string, std::optional<std::string>> fn_ret;
     std::map<std::string, int> codes;
     std::set<std::string> user_meths;
@@ -669,12 +494,10 @@ struct Emitter {
     std::set<std::string> dfb_locals;
     int try_n = 0;
     std::set<std::string> alias_ret;
-    std::set<std::string> cur_params;  // parameters of the function being emitted
-    char cur_ret_early = 0;  // early_ret_ann() of the function being emitted
+    std::set<std::string> cur_params;
+    char cur_ret_early = 0;
     std::vector<std::string> scopes;
     std::vector<std::string> iter_cleanups;
-    // Lexical boundaries for each loop body: early exits must drain every
-    // defer frame and task scope entered since the loop began.
     std::vector<std::pair<size_t, size_t>> loop_exit_depths;
     std::string fin = "__fin_top";
     std::optional<std::string> err_goto;
@@ -687,7 +510,6 @@ struct Emitter {
     bool frec = false;
     size_t frame_arr_n = 0;
     std::map<std::string, int> frame_idx;
-    // -O1: the nodes ir::analyze proved need no check, and the proofs to print.
     int opt = 0;
     std::string target_triple;
     bool trace_lines = false;
@@ -716,14 +538,9 @@ struct Emitter {
     bool need_vfat = false, need_vset_f = false;
     std::set<std::string> fvecvars;
     std::set<std::string> fboolvars;
-    // Locals of the fn under analysis that hold a bool (`let ok = a < b`).
-    // In a raw clone they are int64_t like every other local.
     std::set<std::string> fboollocals;
     std::set<std::string> fintvars;
     std::string fself_rec;
-    // The trace store of the statement `fst` is emitting. A self-recursive fn
-    // repeats it after each call to itself in place of saving and restoring
-    // the caller's statement at every level.
     std::string ftrace_cur;
     int ic_n = 0, fic_n = 0, mic_slot = -1;
     std::map<std::pair<std::string, std::vector<std::string>>, int> shapes;
@@ -732,14 +549,10 @@ struct Emitter {
     std::set<std::string> ub_floats;
     int nesting = 0;
     int nested_seq = 0;
-    // Source name of a nested fn to its key in `fns`, for the body being
-    // emitted. `fn_scope` keeps that table per function, by its key in `fns`.
     std::map<std::string, std::string> fn_alias;
     std::map<std::string, std::map<std::string, std::string>> fn_scope;
     std::set<std::string> assigned;
     std::set<std::string> reclaim, relet;
-    // BRAT_MOVE_RT=0 turns the drops off. It is a bisection knob: a program
-    // emitted that way leaks on purpose so drop changes can be isolated.
     bool move_rt = std::getenv("BRAT_MOVE_RT") == nullptr ||
                    std::strcmp(std::getenv("BRAT_MOVE_RT"), "0") != 0;
     std::set<std::string> moved, captured, shared, dropped, alias_temps, catch_cns;
@@ -754,17 +567,10 @@ struct Emitter {
     int sra_seq = 0;
     int clos_done = 0, clos_declared = 0, late_done = 0, late_declared = 0;
     std::string base;
-    // A defer body is a statement built here; `clos` points into this deque.
     std::deque<Stmt> synth;
-    // Trees built on the fly for a static path (`Type.method(...)`); a closure
-    // registered from one points into it, so it has to outlive the walk.
     std::deque<ExprP> owned;
     std::vector<Cb> cb_wrappers;
-    std::vector<std::string> out_cache;
 
-    /* Temps are plain `Val`, never `volatile`: a raise sets a thread-local flag
-       and the frame leaves by `goto`, so no longjmp can cross them, and volatile
-       cost a fifth of the time in a dynamic loop. */
     std::string new_tmp(const char *p = "t") { tmp++; return cat("_", p, tmp); }
     void ln(const std::string &ind, const std::string &s) { out.push_back(ind + s); }
     std::string lookup_stmt_file(const Stmt *s) const {
@@ -808,9 +614,6 @@ struct Emitter {
         if (!debug_lines || s.line <= 0) return;
         emit_dbg_loc(s.line, lookup_stmt_file(&s));
     }
-    // The (file, line) pairs a traced statement can name. The table has to
-    // come before the code that indexes it and is complete only after that
-    // code is emitted, so a line is reserved for it and filled at the end.
     std::vector<std::pair<std::string, int>> trace_locs;
     std::map<std::pair<std::string, int>, size_t> trace_loc_ix;
     size_t trace_locs_idx = 0;
@@ -837,12 +640,6 @@ struct Emitter {
         return it == fn_alias.end() ? name : it->second;
     }
 
-    // A callback slot this call cannot honour, refused where it is written.
-    //
-    // Writing `brat_cb_<name>` for a name with no BRAT function behind it is C
-    // that does not compile; writing it for a function of the wrong arity or
-    // the wrong widths is C that compiles and calls through a lie. Both are
-    // refused here, in the typer's words, so `cc` and `check` say one thing.
     void check_cb_arg(const std::string &ann, const Expr &a, const std::string &name, int pos) {
         if (a.k != EK::Str)
             throw EmitError(cat("arg ", pos, " of `", name, "`: callback must be a function name"));
@@ -888,8 +685,6 @@ struct Emitter {
     void bool_locals_in(const StmtList &body);
     bool print_ok(const Expr &e, const std::map<std::string, FnEntry> &cand, const std::string &kind,
                   const std::set<std::string> &intvars, const std::set<std::string> &vecvars = {});
-    // `returned`, when non-null, records whether each `return` expression is a
-    // float so `f64` fast paths do not alter integer return tags when unannotated.
     bool int_body(const StmtList &body, const std::map<std::string, FnEntry> &cand, const std::string &kind,
                   std::set<std::string> intvars, const std::set<std::string> &vecvars,
                   std::vector<bool> *returned = nullptr);
@@ -911,6 +706,7 @@ struct Emitter {
     bool ubf_may_raise(const Expr &e) const;
     std::string ubf_ex(const Expr &e) const;
     std::string ubf_cmp_c(const std::string &op, const std::string &a, const std::string &b) const;
+    std::optional<std::string> ub_cond(const Expr &e) const;
     void ubf_assign(const std::string &name, const Expr &rhs, const std::string &ind);
     std::set<std::string> closure_free_vars(const FnDecl &decl) const;
     void closure_walk_expr(const Expr *e, const std::set<std::string> &bound,
@@ -945,12 +741,7 @@ struct Emitter {
     std::string fast_bin_c(const Expr &e, const std::string &a, const std::string &b,
                            bool *div_can_fail = nullptr);
     std::string fx(const Expr &e);
-    // A fast-path expression that can panic must not feed a value on: fchk
-    // evaluates it into a temp and bails while the error is still pending.
     bool fraise(const Expr &e);
-    // Names whose body can leave an error pending (raise, ?, div, index, unwrap).
-    // A fast-path call to one of them needs a verr_pending() check; a call to a
-    // plain arithmetic helper does not.
     std::set<std::string> may_fail();
     bool has_call(const Expr &e) const;
     std::string fret_bail() const;
@@ -979,11 +770,16 @@ struct Emitter {
     V ex_struct(const Expr &e);
     V args_vec(const ExprList &args);
     void emit_loop_drops(const StmtList &body, const std::string &ind);
+    struct LoopSnap {
+        std::set<std::string> moved, dropped;
+    };
+    LoopSnap enter_loop(const StmtList &body, std::set<std::string> defs = {});
+    void leave_loop(const LoopSnap &snap);
+    void emit_loop_body(const Stmt &s, const std::string &ind,
+                        const std::vector<std::string> &after = {});
     HeapNames heap_returns();
     std::set<std::string> heap_returns_prog();
     uint64_t heap_prog_stamp() const;
-    // `heap_returns()` is asked once or more per expression. Working the
-    // answer out each time made emission quadratic in the size of a program.
     std::shared_ptr<const std::set<std::string>> heap_prog, heap_local;
     uint64_t heap_prog_at = 0;
     uint64_t decl_epoch = 0;
@@ -1026,7 +822,6 @@ struct Emitter {
     std::string var_def(const std::string &name, Own own, const std::string &ptr = "",
                         const std::string &elem = "");
     std::string slice_elem(const Expr &e);
-    // `&x` inside the call being built: (name, c name, scratch, width)
     struct OutBind { std::string name, cn, scratch, elem; };
     std::vector<OutBind> out_binds;
     bool in_out_arg = false;
@@ -1092,7 +887,6 @@ struct Emitter {
     unsigned crt_mask = 0xFFFFu;
 };
 
-
 static bool may_raise(const Expr &e, bool typed = false);
 
 bool Emitter::int_expr(const Expr &e, const std::map<std::string, FnEntry> &cand,
@@ -1148,10 +942,6 @@ bool Emitter::int_expr(const Expr &e, const std::map<std::string, FnEntry> &cand
             if (it == cand.end()) return false;
             if (fastvec.count(e.a) && !fastvec[e.a].empty()) return false;
             {
-                // `add(1)` for `fn add(a: i64, b: i64 = 10)`: the raw clone takes
-                // every parameter, so the call site writes the default out. Only
-                // a number is written out here; any other default, and a call
-                // with the wrong count, is left to the general path.
                 const auto &ps = it->second.decl->params;
                 if (e.kids.size() > ps.size()) return false;
                 for (size_t i = e.kids.size(); i < ps.size(); i++) {
@@ -1180,9 +970,6 @@ bool Emitter::int_expr(const Expr &e, const std::map<std::string, FnEntry> &cand
                 }
             }
             {
-                // The other way round: a bool passed to a parameter that is
-                // not declared `bool` would arrive as the int 1 or 0, and the
-                // callee may return, print or store it.
                 const auto &callee_params = it->second.decl->params;
                 const std::set<std::string> no_bools;
                 const std::set<std::string> &bools = fastbool.count(e.a) ? fastbool[e.a] : no_bools;
@@ -1215,8 +1002,7 @@ bool Emitter::intish(const Expr &e, const std::string &kind, const std::set<std:
     case EK::Idx:
         return kind == "i64v" || kind == "i64v_dyn";
     case EK::Bin:
-        if (e.a == "==" || e.a == "!=" || e.a == "<" || e.a == ">" || e.a == "<=" ||
-            e.a == ">=")
+        if (is_cmp_op(e.a))
             return true;
         if (e.a == "&&" || e.a == "||")
             return all_bool(e) ||
@@ -1246,7 +1032,7 @@ bool Emitter::all_bool(const Expr &e) {
         if (ri != fn_ret.end() && ri->second && *ri->second == "bool") return true;
     }
     if (e.k == EK::Bin) {
-        if (e.a == "==" || e.a == "!=" || e.a == "<" || e.a == ">" || e.a == "<=" || e.a == ">=")
+        if (is_cmp_op(e.a))
             return true;
         if ((e.a == "&&" || e.a == "||") && e.kids.size() == 2)
             return all_bool(*e.kids[0]) && all_bool(*e.kids[1]);
@@ -1254,8 +1040,6 @@ bool Emitter::all_bool(const Expr &e) {
     return false;
 }
 
-// What a raw clone would print, store or pass on as 1 or 0 where the program
-// says `true` or `false`.
 bool Emitter::maybe_bool(const Expr &e) {
     if (e.k == EK::Move) return maybe_bool(*e.kids[0]);
     return all_bool(e) || (e.k == EK::Var && fboollocals.count(e.a));
@@ -1340,7 +1124,6 @@ bool Emitter::int_body(const StmtList &body, const std::map<std::string, FnEntry
                 if (!intish(*s.e3, kind, intvars) ||
                     !int_expr(*s.e3, cand, kind, intvars, vecvars))
                     return false;
-                // `v[i] = a < b` stores a bool: the vector is no longer all ints.
                 if (maybe_bool(*s.e3)) return false;
             }
             break;
@@ -1353,7 +1136,6 @@ bool Emitter::int_body(const StmtList &body, const std::map<std::string, FnEntry
             if (!int_expr(*s.e1, cand, kind, intvars, vecvars)) return false;
             break;
         case SK::If: {
-            if (fraise(*s.e1)) return false;
             if (!int_expr(*s.e1, cand, kind, intvars, vecvars)) return false;
             if (!int_body(view(s.body), cand, kind, intvars, vecvars, returned)) return false;
             if (const Stmt *els = real_else(s)) {
@@ -1363,12 +1145,10 @@ bool Emitter::int_body(const StmtList &body, const std::map<std::string, FnEntry
             break;
         }
         case SK::While:
-            if (fraise(*s.e1)) return false;
             if (!int_expr(*s.e1, cand, kind, intvars, vecvars)) return false;
             if (!int_body(view(s.body), cand, kind, intvars, vecvars, returned)) return false;
             break;
         case SK::ForRange: {
-            if (fraise(*s.e1) || fraise(*s.e2)) return false;
             if (!intish(*s.e1, kind, intvars) || !intish(*s.e2, kind, intvars)) return false;
             std::set<std::string> sub = intvars;
             sub.insert(s.a);
@@ -1810,8 +1590,6 @@ void Emitter::compute_fast() {
                               !pure_float_returns(view(fns[name].decl->body), cand, pnames)));
             if (!ok || ((kind == "f64" || kind == "f64v") && ret_ann != "bool" && any_int) ||
                 bad_bool_ret || bad_fdyn ||
-                // Without `-> i64` or `-> bool` the wrapper answers `vint`, so
-                // every return has to be an int: `return a < b` is a bool.
                 ((kind == "i64" || kind == "i64v" || kind == "i64_dyn" || kind == "i64v_dyn") &&
                  !has_ret_ann &&
                  !pure_int_returns(view(fns[name].decl->body), cand, pnames, vvars))) {
@@ -1864,21 +1642,18 @@ void Emitter::compute_fast() {
 }
 
 void Emitter::run_opt() {
-    if (opt_done) return;   // run_pipeline runs twice; the pass reads the same tree
+    if (opt_done) return;
     opt_done = true;
     if (opt == 1) {
-        // `-O1`: exact original contract on `"i64"` fast functions.
         for (const auto &[name, entry] : fast) {
             if (fastkinds[name] != "i64") continue;
             ir::Result r;
-            ir::analyze(name, entry.decl->params, entry.decl->body, r);
+            ir::analyze(name, entry.decl->params, {}, entry.decl->body, 1, {}, r);
             unchecked.insert(r.unchecked.begin(), r.unchecked.end());
             if (proofs) proofs->insert(proofs->end(), r.proofs.begin(), r.proofs.end());
         }
         return;
     }
-    // `-O2`: bottom-up interprocedural return summaries + relational `IV × Cong × DBM`
-    // across `"i64"`, `"i64_dyn"`, `"i64v"` and `"i64v_dyn"` fast functions.
     std::map<std::string, ir::FnSummary> summaries;
     auto is_int_fast = [&](const std::string &rk) {
         return rk == "i64" || rk == "i64_dyn" || rk == "i64v" || rk == "i64v_dyn";
@@ -1892,8 +1667,8 @@ void Emitter::run_opt() {
             const auto &vs = fastvec.count(name) ? fastvec[name] : empty_vs;
             ir::Result dummy;
             ir::FnSummary next_s;
-            if (!ir::analyze_o2(name, entry.decl->params, vs, entry.decl->body,
-                                summaries, dummy, &next_s))
+            if (!ir::analyze(name, entry.decl->params, vs, entry.decl->body, 2, summaries, dummy,
+                             &next_s))
                 continue;
             const ir::FnSummary &prev_s = summaries[name];
             if (prev_s.valid != next_s.valid || prev_s.top != next_s.top ||
@@ -1910,7 +1685,7 @@ void Emitter::run_opt() {
         const std::set<std::string> empty_vs;
         const auto &vs = fastvec.count(name) ? fastvec[name] : empty_vs;
         ir::Result r;
-        ir::analyze_o2(name, entry.decl->params, vs, entry.decl->body, summaries, r, nullptr);
+        ir::analyze(name, entry.decl->params, vs, entry.decl->body, 2, summaries, r);
         unchecked.insert(r.unchecked.begin(), r.unchecked.end());
         nonzero_div.insert(r.nonzero_div.begin(), r.nonzero_div.end());
         unchecked_idx.insert(r.unchecked_idx.begin(), r.unchecked_idx.end());
@@ -1944,21 +1719,13 @@ void ops_walk(const Expr &e, std::set<std::string> &ops) {
 
 std::set<std::string> Emitter::ops_in(const StmtList &body) {
     std::set<std::string> ops;
-    std::function<void(const Stmt &)> ws = [&](const Stmt &s) {
-        if (s.e1) ops_walk(*s.e1, ops);
-        if (s.e2) ops_walk(*s.e2, ops);
-        if (s.e3) ops_walk(*s.e3, ops);
-        for (const Stmt *t : view(s.body)) ws(*t);
-        for (const Stmt *t : view(s.body2)) ws(*t);
-        if (s.els) ws(*s.els);
-    };
-    for (const Stmt *s : body) ws(*s);
+    for (const Stmt *s : body)
+        walk_stmts(*s, [&](const Stmt &t) {
+            each_stmt_expr(t, [&](const Expr &e) { ops_walk(e, ops); });
+        });
     return ops;
 }
 
-// INT64_MIN has no C literal: `-9223372036854775808` parses as an unsigned
-// constant with a unary minus on top, which gcc warns about and which is
-// implementation-defined under `-Werror`. Spell it the way <stdint.h> does.
 std::string clit64(int64_t n) {
     if (n == INT64_MIN) return "(-9223372036854775807LL - 1LL)";
     return cat("(", n, "LL)");
@@ -2001,8 +1768,6 @@ std::string Emitter::fast_idx_c(const Expr &e, const std::string &idx) {
     return cat(fn, "(", fsym[e.kids[0]->a], ", ", idx, ")");
 }
 
-// The arguments of a call between raw clones, the defaults of the parameters
-// it leaves out included.
 std::vector<const Expr *> Emitter::fast_args(const Expr &e) {
     std::vector<const Expr *> av;
     for (const auto &k : e.kids) av.push_back(k.get());
@@ -2012,9 +1777,6 @@ std::vector<const Expr *> Emitter::fast_args(const Expr &e) {
 }
 
 std::string Emitter::fast_call_c(const Expr &e, std::string args) {
-    // Only a fast fn has a raw clone. `fastc[name]` on any other name would
-    // enter it into `fastc` with no clone and turn its own wrapper into a
-    // call of nothing.
     if (!fastc.count(e.a)) throw EmitError("fast call");
     if (!fself_rec.empty() && e.a == fself_rec) {
         if (!args.empty()) args += ", ";
@@ -2049,7 +1811,7 @@ std::string Emitter::fast_bin_c(const Expr &e, const std::string &a, const std::
     if (dbl && (op == "+" || op == "-" || op == "*"))
         return cat("((double)(", a, ") ", op, " (double)(", b, "))");
     if (dbl && ia != ib &&
-        (op == "==" || op == "!=" || op == "<" || op == "<=" || op == ">" || op == ">="))
+        is_cmp_op(op))
         return fcmp_di_expr(op, ia, a, b);
     return cat("(", a, " ", op, " ", b, ")");
 }
@@ -2097,6 +1859,48 @@ std::string Emitter::fx(const Expr &e) {
     }
 }
 
+using CallGraph = std::map<std::string, std::set<std::string>>;
+
+void mark_cyclic_and_callers(const CallGraph &edges, std::set<std::string> &marked) {
+    std::map<std::string, int> color;
+    using Cursor = std::set<std::string>::const_iterator;
+    for (const auto &entry : edges) {
+        if (color[entry.first]) continue;
+        std::vector<std::pair<const std::string *, Cursor>> stack;
+        color[entry.first] = 1;
+        stack.emplace_back(&entry.first, entry.second.begin());
+        while (!stack.empty()) {
+            const std::string &node = *stack.back().first;
+            if (stack.back().second == edges.at(node).end()) {
+                color[node] = 2;
+                stack.pop_back();
+                continue;
+            }
+            const std::string &callee = *stack.back().second++;
+            auto next = edges.find(callee);
+            if (next == edges.end()) continue;
+            if (color[callee] == 1) {
+                marked.insert(callee);
+            } else if (color[callee] == 0) {
+                color[callee] = 1;
+                stack.emplace_back(&next->first, next->second.begin());
+            }
+        }
+    }
+    std::map<std::string, std::vector<std::string>> callers;
+    for (const auto &[name, callees] : edges)
+        for (const auto &c : callees) callers[c].push_back(name);
+    std::vector<std::string> work(marked.begin(), marked.end());
+    while (!work.empty()) {
+        const std::string failing = std::move(work.back());
+        work.pop_back();
+        auto it = callers.find(failing);
+        if (it == callers.end()) continue;
+        for (const std::string &caller : it->second)
+            if (marked.insert(caller).second) work.push_back(caller);
+    }
+}
+
 std::set<std::string> Emitter::may_fail() {
     std::function<bool(const Expr &)> touches = [&](const Expr &e) {
         if (e.k == EK::Quest || e.k == EK::Idx || e.k == EK::Field) return true;
@@ -2110,69 +1914,28 @@ std::set<std::string> Emitter::may_fail() {
         return false;
     };
     std::set<std::string> fail;
-    std::map<std::string, std::set<std::string>> edges;
+    CallGraph edges;
     for (const auto &[name, entry] : fns) {
         if (entry.ctor) continue;
         if (entry.decl == nullptr) {
-            fail.insert(name);          // extern: anything can happen out there
+            fail.insert(name);
             continue;
         }
         StmtList body = view(entry.decl->body);
-        std::function<void(const Stmt &)> ws = [&](const Stmt &s) {
-            if (s.k == SK::SetIdx) fail.insert(name);
-            for (const Expr *e : {s.e1.get(), s.e2.get(), s.e3.get()})
-                if (e && touches(*e)) fail.insert(name);
-            for (const Stmt *t : view(s.body)) ws(*t);
-            for (const Stmt *t : view(s.body2)) ws(*t);
-            if (s.els) ws(*s.els);
-        };
-        for (const Stmt *s : body) ws(*s);
         std::function<void(const Expr &)> cs = [&](const Expr &e) {
             if (e.k == EK::Call) edges[name].insert(e.a);
             for (const auto &k : e.kids) cs(*k);
         };
-        std::function<void(const Stmt &)> cw = [&](const Stmt &s) {
-            for (const Expr *e : {s.e1.get(), s.e2.get(), s.e3.get()})
-                if (e) cs(*e);
-            for (const Stmt *t : view(s.body)) cw(*t);
-            for (const Stmt *t : view(s.body2)) cw(*t);
-            if (s.els) cw(*s.els);
-        };
-        for (const Stmt *s : body) cw(*s);
+        for (const Stmt *s : body)
+            walk_stmts(*s, [&](const Stmt &t) {
+                if (t.k == SK::SetIdx) fail.insert(name);
+                each_stmt_expr(t, [&](const Expr &e) {
+                    if (touches(e)) fail.insert(name);
+                    cs(e);
+                });
+            });
     }
-    std::function<bool(const std::string &, const std::string &, std::set<std::string> &)> reaches =
-        [&](const std::string &src, const std::string &dst, std::set<std::string> &seen) {
-            if (src == dst) return true;
-            if (seen.count(src)) return false;
-            seen.insert(src);
-            auto eit = edges.find(src);
-            if (eit == edges.end()) return false;
-            for (const auto &c : eit->second)
-                if (reaches(c, dst, seen)) return true;
-            return false;
-        };
-    for (const auto &[name, callees] : edges) {
-        for (const auto &c : callees) {
-            std::set<std::string> seen;
-            if (reaches(c, name, seen)) {
-                fail.insert(name);
-                break;
-            }
-        }
-    }
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (const auto &[name, callees] : edges) {
-            if (fail.count(name)) continue;
-            for (const auto &c : callees)
-                if (fail.count(c)) {
-                    fail.insert(name);
-                    changed = true;
-                    break;
-                }
-        }
-    }
+    mark_cyclic_and_callers(edges, fail);
     return fail;
 }
 
@@ -2191,7 +1954,7 @@ bool Emitter::fraise(const Expr &e) {
     }
     if (e.k == EK::Idx) return true;
     if (e.k == EK::Call) {
-        if (e.a == "len") return false;   // a length is a field read, it cannot fail
+        if (e.a == "len") return false;
         if (!fastc.count(e.a) || fails.count(e.a) > 0) return true;
     }
     for (const auto &k : e.kids)
@@ -2199,9 +1962,6 @@ bool Emitter::fraise(const Expr &e) {
     return false;
 }
 
-// A call must not run once an operand before it has failed, and a failed call
-// returns 0 whatever range its summary promised, so an expression holding one
-// is checked operand by operand instead of once at the end.
 bool Emitter::has_call(const Expr &e) const {
     if (e.k == EK::Call && e.a != "len") return true;
     for (const auto &k : e.kids)
@@ -2329,8 +2089,6 @@ void Emitter::fst(const Stmt &s, const std::string &ind) {
         std::string rv = fchk(*s.e1, ind);
         if (frec && fself_rec.empty()) ln(ind, "bdepth_pop();");
         if (fkind == "f64" && fint(*s.e1)) rv = cat("(double)(", rv, ")");
-        // The value is computed before the caller's statement is put back: a
-        // division in it still belongs to this line.
         if (trace_lines && fself_rec.empty())
             ln(ind, cat("{ ", fkind == "f64" ? "double" : "int64_t", " __rv = ", rv,
                         "; btrace_at(__tr); return __rv; }"));
@@ -2346,7 +2104,7 @@ void Emitter::fst(const Stmt &s, const std::string &ind) {
         }
         break;
     case SK::If: {
-        ln(ind, cat("if (", strip_outer_parens(fx(*s.e1)), ") {"));
+        ln(ind, cat("if (", strip_outer_parens(fchk(*s.e1, ind)), ") {"));
         for (const Stmt *t : view(s.body)) fst(*t, ind + "  ");
         if (const Stmt *els = real_else(s)) {
             ln(ind, "} else {");
@@ -2356,14 +2114,18 @@ void Emitter::fst(const Stmt &s, const std::string &ind) {
         ln(ind, "}");
         break;
     }
-    case SK::While:
-        ln(ind, cat("while (", strip_outer_parens(fx(*s.e1)), ") {"));
+    case SK::While: {
+        const bool raises = fraise(*s.e1);
+        ln(ind, raises ? "while (1) {" : cat("while (", strip_outer_parens(fx(*s.e1)), ") {"));
+        if (raises) ln(ind + "  ", cat("if (!(", fchk(*s.e1, ind + "  "), ")) break;"));
         for (const Stmt *t : view(s.body)) fst(*t, ind + "  ");
         ln(ind, "}");
         break;
+    }
     case SK::ForRange: {
         std::string kk = new_tmp("k"), lo = new_tmp("lo"), hi = new_tmp("hi");
-        ln(ind, cat("int64_t ", lo, " = ", fx(*s.e1), ", ", hi, " = ", fx(*s.e2), ";"));
+        const std::string from = fchk(*s.e1, ind), to = fchk(*s.e2, ind);
+        ln(ind, cat("int64_t ", lo, " = ", from, ", ", hi, " = ", to, ";"));
         ln(ind, cat("for (int64_t ", kk, " = ", lo, "; ", kk, " < ", hi, "; ++", kk, ") {"));
         ln(ind + "  ", cat(fsym[s.a], " = ", kk, ";"));
         for (const Stmt *t : view(s.body)) fst(*t, ind + "  ");
@@ -2401,7 +2163,6 @@ void Emitter::fst(const Stmt &s, const std::string &ind) {
     }
 }
 
-// Every `call` name anywhere under a statement.
 static void collect_calls(const Stmt &s, std::set<std::string> &out);
 
 static void collect_calls_expr(const Expr &e, std::set<std::string> &out) {
@@ -2415,19 +2176,15 @@ static void collect_calls_expr(const Expr &e, std::set<std::string> &out) {
 }
 
 static void collect_calls(const Stmt &s, std::set<std::string> &out) {
-    if (s.e1) collect_calls_expr(*s.e1, out);
-    if (s.e2) collect_calls_expr(*s.e2, out);
-    if (s.e3) collect_calls_expr(*s.e3, out);
-    for (const Stmt *t : view(s.body)) collect_calls(*t, out);
-    for (const Stmt *t : view(s.body2)) collect_calls(*t, out);
-    if (const Stmt *els = real_else(s)) collect_calls(*els, out);
+    each_stmt_expr(s, [&](const Expr &e) { collect_calls_expr(e, out); });
+    each_child_stmt(s, [&](const Stmt &c) { collect_calls(c, out); });
 }
 
 std::set<std::string> Emitter::drop_recursive_fast(const std::map<std::string, FnEntry> &cand) {
     std::map<std::string, const std::vector<StmtP> *> bodies;
     for (const auto &[n, e] : cand) bodies[n] = &e.decl->body;
     std::set<std::string> drop;
-    std::map<std::string, std::set<std::string>> edges;
+    CallGraph edges;
     for (const auto &[n, b] : bodies) {
         std::set<std::string> calls;
         for (const Stmt *s : view(*b)) collect_calls(*s, calls);
@@ -2436,38 +2193,7 @@ std::set<std::string> Emitter::drop_recursive_fast(const std::map<std::string, F
             if (bodies.count(c)) hit.insert(c);
         edges[n] = hit;
     }
-    std::function<bool(const std::string &, const std::string &, std::set<std::string> &)> reaches =
-        [&](const std::string &src, const std::string &dst, std::set<std::string> &seen) {
-            if (src == dst) return true;
-            if (seen.count(src)) return false;
-            seen.insert(src);
-            for (const auto &c : edges[src])
-                if (reaches(c, dst, seen)) return true;
-            return false;
-        };
-    for (const auto &[n, e] : edges) {
-        for (const auto &c : e) {
-            std::set<std::string> seen;
-            if (reaches(c, n, seen)) {
-                drop.insert(n);
-                break;
-            }
-        }
-    }
-    bool changed = true;
-    while (changed) {
-        changed = false;
-        for (const auto &[n, e] : edges) {
-            if (drop.count(n)) continue;
-            for (const auto &c : e) {
-                if (drop.count(c)) {
-                    drop.insert(n);
-                    changed = true;
-                    break;
-                }
-            }
-        }
-    }
+    mark_cyclic_and_callers(edges, drop);
     return drop;
 }
 
@@ -2532,8 +2258,7 @@ void Emitter::emit_fast_fn(const std::string &name) {
             return (e.a == "-" || e.a == "!" || e.a == "~") &&
                    e.kids.size() == 1 && pure_int_leaf(*e.kids[0]);
         case EK::Bin:
-            if (e.a == "<" || e.a == "<=" || e.a == ">" || e.a == ">=" ||
-                e.a == "==" || e.a == "!=" || e.a == "+" || e.a == "-" ||
+            if (is_cmp_op(e.a) || e.a == "+" || e.a == "-" ||
                 e.a == "*" || e.a == "&" || e.a == "|" || e.a == "^") {
                 return e.kids.size() == 2 && pure_int_leaf(*e.kids[0]) && pure_int_leaf(*e.kids[1]);
             }
@@ -2610,7 +2335,6 @@ void Emitter::emit_fast_fn(const std::string &name) {
     cur_src_file = saved_src_file;
 }
 
-
 static bool is_top_kind(SK k) {
     switch (k) {
     case SK::Fn: case SK::Impl: case SK::Trait: case SK::Enum: case SK::Struct: case SK::Pub:
@@ -2621,7 +2345,6 @@ static bool is_top_kind(SK k) {
     }
 }
 
-// True when some `return` in this body hands back a caller's storage.
 static bool returns_param(const std::vector<StmtP> &body, const std::set<std::string> &params);
 static bool stmt_returns_param_list(const std::vector<StmtP> &v, const std::set<std::string> &params);
 
@@ -2671,8 +2394,6 @@ void Emitter::collect_top(const Stmt &s) {
     case SK::ExternStruct:
         if (!structs.count(s.a)) struct_order.push_back(s.a);
         structs[s.a] = &s.fields;
-        // `extern packed struct`: no padding, 1-byte alignment. It has to reach
-        // the typedef, or every field offset after the first one is wrong.
         if (s.opt1 && *s.opt1 == "packed") packed.insert(s.a);
         if (s.opt1 && *s.opt1 == "union") unions.insert(s.a);
         return;
@@ -2776,8 +2497,6 @@ void Emitter::collect_nested_fn(const std::string &key, const FnDecl &f) {
         if (p.def) collect_nested_expr(*p.def);
     for (const Stmt *s : view(f.body)) collect_nested(*s);
     if (!outermost || fn_alias.empty()) return;
-    // What was declared inside `f` is a name in `f` and in the fns nested in
-    // it, and in no other function.
     fn_scope.emplace(key, fn_alias);
     for (size_t i = first; i < late.size(); i++) fn_scope[late[i].name] = fn_alias;
     fn_alias.clear();
@@ -2792,9 +2511,6 @@ void Emitter::collect_nested_expr(const Expr &e) {
     }
 }
 
-// Register every `fn` declared inside a body, with a stable mangled name.
-// The name is assigned in discovery order and the walk runs once per program,
-// so both emission passes agree on it.
 void Emitter::collect_nested(const Stmt &s) {
     switch (s.k) {
     case SK::Fn:
@@ -2906,88 +2622,20 @@ const std::map<std::string, std::pair<std::string, std::string>> FFI_RANGE = {
     {"usize", {"0LL", "9223372036854775807LL"}},
 };
 
-static std::string norm_plugin_slot(const std::string &raw) {
-    std::string s;
-    for (unsigned char c : raw)
-        if (!std::isspace(c)) s.push_back(static_cast<char>(c));
-    if (s == "ownptr" || s == "moveptr") return "own ptr";
-    if (s == "outptr") return "out ptr";
-    if (s == "&ptr" || s == "refptr") return "&ptr";
-    if (s.rfind("fn(", 0) == 0) {
-        while (true) {
-            std::string hit;
-            const std::pair<std::string, std::vector<std::string>> tbl[] = {
-                {"thread", {"same", "any"}}, {"reenter", {"yes", "no"}}
-            };
-            for (const auto &ent : tbl) {
-                for (const auto &v : ent.second) {
-                    std::string suf = ent.first + "(" + v + ")";
-                    if (s.size() >= suf.size() &&
-                        s.compare(s.size() - suf.size(), suf.size(), suf) == 0) {
-                        hit = suf;
-                        break;
-                    }
-                }
-                if (!hit.empty()) break;
-            }
-            if (hit.empty()) break;
-            s.erase(s.size() - hit.size());
-        }
-    }
-    return s;
-}
-
-// `"own ptr(&ptr,out ptr)"` -> ("own ptr", {"&ptr", "out ptr"}); throws when malformed.
 static std::pair<std::string, std::vector<std::string>> parse_sig(const Expr &node) {
     if (node.k != EK::Str) throw EmitError("call: signature must be a string literal");
-    size_t lo = 0, hi = node.a.size();
-    while (lo < hi && std::isspace(static_cast<unsigned char>(node.a[lo]))) lo++;
-    while (hi > lo && std::isspace(static_cast<unsigned char>(node.a[hi - 1]))) hi--;
-    std::string raw = node.a.substr(lo, hi - lo);
-    auto bad = [&]() -> std::pair<std::string, std::vector<std::string>> {
+    auto sig = native_ffi::parse_call_sig(node.a, true);
+    if (!sig) {
         std::string compact;
         for (char c : node.a)
             if (c != ' ') compact.push_back(c);
         throw EmitError("call: bad signature `" + compact + "`");
-    };
-    size_t p = raw.find('(');
-    if (p == 0 || p == std::string::npos || raw.empty() || raw.back() != ')') return bad();
-    int pdepth = 0;
-    for (size_t i = p; i < raw.size(); i++) {
-        if (raw[i] == '(') pdepth++;
-        else if (raw[i] == ')') {
-            pdepth--;
-            if (pdepth == 0 && i + 1 != raw.size()) return bad();
-        }
     }
-    if (pdepth != 0) return bad();
-    std::string ret = norm_plugin_slot(raw.substr(0, p));
-    std::string rest = raw.substr(p + 1, raw.size() - p - 2);
-    std::vector<std::string> params;
-    int depth = 0;
-    size_t start = 0;
-    for (size_t i = 0; i < rest.size(); i++) {
-        if (rest[i] == '(') depth++;
-        else if (rest[i] == ')') depth--;
-        else if (rest[i] == ',' && depth == 0) {
-            std::string piece = norm_plugin_slot(rest.substr(start, i - start));
-            if (!piece.empty()) params.push_back(piece);
-            start = i + 1;
-        }
-    }
-    std::string tail = norm_plugin_slot(rest.substr(start));
-    if (!tail.empty()) params.push_back(tail);
-    return {ret, params};
+    return {std::move(sig->ret), std::move(sig->params)};
 }
 
-// Builtin element-returning methods increment the element's reference count in
-// the runtime (`vfirst`/`vlast`/`vmin`/`vmax`/`vmap_get*`/`vpred`), so callers
-// receive an owned value and never borrow into a container slot.
 const std::set<std::string> PART_RESULT = {};
 
-// Methods that mutate the receiver and hand it back: the result is owned exactly
-// when the receiver was. `m.keys().sort()` is a container with no other name,
-// `s.sort()` is `s`, and dropping that freed a live vector.
 const std::set<std::string> SELF_RESULT = {"sort"};
 
 const std::set<std::string> FRESH_RESULT = {
@@ -2997,9 +2645,6 @@ const std::set<std::string> FRESH_RESULT = {
     "get_or", "parse_int", "parse_float", "rev", "fold", "any", "all", "map",
     "filter", "pop", "del", "slice", "unwrap", "unwrap_or", "is_ok", "is_err",
     "is_some", "is_none", "min", "max", "first", "last", "get", "find", "set", "sort_by"};
-// True when evaluating `e` can raise: it calls something, indexes/projects,
-// unwraps `?`, divides, or hands an operator a value it has no meaning for
-// (`"a" - 1`). `typed` leaves the last one out: the operands are numbers.
 static bool may_raise(const Expr &e, bool typed) {
     if (e.k == EK::Call || e.k == EK::MCall ||
         e.k == EK::Idx || e.k == EK::Field || e.k == EK::Quest)
@@ -3020,32 +2665,21 @@ static bool dec_able(const Expr &e, const HeapNames &heap) {
     case EK::Or: case EK::ParFor:
         return true;
     case EK::Call:
-        // `unwrap`/`unwrap_or` return a reference the caller owns (see vtag_payload), and
-        // `Ok(x)`/`Err(x)`/`Some(x)` build a fresh tag on the spot.
         if (e.a == "unwrap" || e.a == "unwrap_or" || e.a == "Ok" || e.a == "Err" ||
             e.a == "Some")
             return true;
-        // `__at` is the desugared `a[i]`, which hands back an owned reference.
         if (e.a == "__at") return true;
         if (e.kids.empty() && !e.a.empty() && e.a[0] >= 'A' && e.a[0] <= 'Z' &&
             heap.count(LOCAL_BINDING_PREFIX + e.a)) return false;
         return heap.count(e.a) || HEAP_CALLS.count(e.a);
-    // `x?` yields an owned reference for the same reason.
     case EK::Quest: return true;
     case EK::MCall:
-        // A part lifted out of a temporary receiver is handed over by
-        // vdrop_recv_part, so the holder already owns that reference.
         if (PART_RESULT.count(e.b) || SELF_RESULT.count(e.b))
             return !e.kids.empty() && dec_able(*e.kids[0], heap);
-        // `FRESH_RESULT` and `HEAP_METHODS` answer the same question from two
-        // directions -- which method builds a value of its own -- and a method
-        // missing from both was treated as an alias and never released (`rev`
-        // was). Asked of the union, so a name only has to be in one of them.
         return heap.count(e.b) || HEAP_METHODS.count(e.b) || FRESH_RESULT.count(e.b);
     case EK::Field:
         return true;
     case EK::Idx:
-        // `a[i]` hands back a reference the holder owns (see vat_owned).
         return true;
     case EK::Move:
         return dec_able(*e.kids[0], heap);
@@ -3054,7 +2688,6 @@ static bool dec_able(const Expr &e, const HeapNames &heap) {
     }
 }
 
-// Only ever a bool or a number: nothing to retain or release.
 static bool is_imm_expr(const Expr &e) {
     switch (e.k) {
     case EK::Num: case EK::Bool:
@@ -3063,14 +2696,13 @@ static bool is_imm_expr(const Expr &e) {
         return e.a == "!" || e.a == "~";
     case EK::Bin:
         if (e.a == "&&" || e.a == "||") return is_imm_expr(*e.kids[0]) && is_imm_expr(*e.kids[1]);
-        return e.a == "==" || e.a == "!=" || e.a == "<" || e.a == "<=" || e.a == ">" || e.a == ">=" ||
+        return is_cmp_op(e.a) ||
                e.a == "&" || e.a == "|" || e.a == "^" || e.a == "<<" || e.a == ">>";
     default:
         return false;
     }
 }
 
-// `a && b`, `a || b` and `x or y` evaluate to one of their operands.
 static bool yields_operand(const Expr &e) {
     return e.k == EK::Or || (e.k == EK::Bin && (e.a == "&&" || e.a == "||") && !is_imm_expr(e));
 }
@@ -3351,9 +2983,6 @@ std::string Emitter::ubf_cmp_c(const std::string &op, const std::string &a, cons
 V Emitter::ex_bin(const Expr &e) {
     const std::string &op = e.a;
     if (op == "&&" || op == "||") {
-        // The result is one operand, chosen at run time, and whoever receives it owns it
-        // either way: a variable is retained, and a fresh left value is released when the
-        // right one replaces it. Taking the operand as an alias freed it with the result.
         V a = ex(*e.kids[0]);
         auto saved_moved = moved;
         V b = ex(*e.kids[1]);
@@ -3372,7 +3001,7 @@ V Emitter::ex_bin(const Expr &e) {
         pre.push_back("}");
         return {pre, t};
     }
-    if ((op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=") &&
+    if (is_cmp_op(op) &&
         e.kids.size() == 2 && e.kids[0]->k == EK::Idx && e.kids[0]->kids.size() == 2 &&
         e.kids[0]->kids[0]->k == EK::Var &&
         (e.kids[0]->kids[1]->k == EK::Var || e.kids[0]->kids[1]->k == EK::Num) &&
@@ -3416,7 +3045,7 @@ V Emitter::ex_bin(const Expr &e) {
             }
             return {{}, cat("vint(", ub_ex(e), ")")};
         }
-        if (op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=") {
+        if (is_cmp_op(op)) {
             if (ub_may_raise(*e.kids[0]) || ub_may_raise(*e.kids[1])) {
                 std::string ta = new_tmp("ub"), tb = new_tmp("ub");
                 return {{cat("int64_t ", ta, " = ", ub_ex(*e.kids[0]), ";"), err_check_line(),
@@ -3436,7 +3065,7 @@ V Emitter::ex_bin(const Expr &e) {
             }
             return {{}, cat("vfloat(", ubf_ex(e), ")")};
         }
-        if ((op == "==" || op == "!=" || op == "<" || op == ">" || op == "<=" || op == ">=") && lf && rf) {
+        if (is_cmp_op(op) && lf && rf) {
             if (ubf_may_raise(*e.kids[0]) || ubf_may_raise(*e.kids[1])) {
                 std::string ta = new_tmp("ubf"), tb = new_tmp("ubf");
                 return {{cat("double ", ta, " = ", ubf_ex(*e.kids[0]), ";"), err_check_line(),
@@ -3447,22 +3076,9 @@ V Emitter::ex_bin(const Expr &e) {
         }
     }
     V a = ex(*e.kids[0]);
-    // `n + f()` must not add the placeholder value `f` left behind when it
-    // failed: the pending error travels to the enclosing try, not into `+`.
     std::vector<std::string> pre = a.pre;
-    // An operand that builds a fresh heap value -- `f().left() == "a"`,
-    // `vrev(v) == [3, 2, 1]`, `"a" + "b" == "ab"` -- belongs to this operator
-    // only while it reads it. Bound to a temp here and released once the result
-    // exists: nothing else names it, and leaving it leaked one value per
-    // evaluation. A container literal is excluded because its `Vec *` temp is
-    // released below, through `vrc_dec`.
     std::vector<std::string> drops;
     auto hold = [&](const Expr &node, std::string &val) {
-        // A call that fails leaves its error tag in the temp even when its
-        // declared result is a number, and the tag has nobody once the frame that
-        // raised is gone: `n = n - boom()` leaked one message per raise.
-        // Only a plain call: `s.sort()` answers with its receiver, and the
-        // receiver may be a local that must stay alive.
         if (!dec_able(node, heap_returns()) && !(node.k == EK::Call && may_raise(node))) return;
         switch (node.k) {
         case EK::Num: case EK::Bool: case EK::None: case EK::Str: case EK::RStr:
@@ -3484,9 +3100,6 @@ V Emitter::ex_bin(const Expr &e) {
                (k == EK::VecLit || k == EK::MapLit || k == EK::StructLit);
     };
     hold(*e.kids[0], a.val);
-    // The left operand is read before the right one runs, also when it is a
-    // global the right one assigns: it is read here and kept until the result
-    // exists.
     if (global_read(*e.kids[0]) && runs_code(*e.kids[1])) {
         std::string t = new_tmp("v");
         pre.push_back(cat("Val ", t, " = vrc_inc(", a.val, ");"));
@@ -3526,8 +3139,6 @@ V Emitter::ex_bin(const Expr &e) {
         if (!drops.empty() || has_ctr) pre.push_back(err_check_line());
         return {pre, t};
     }
-    // A container built for a binary op is read, not consumed: `v == [1, 2, 3]`
-    // left the literal's vector behind on every evaluation.
     std::vector<std::string> cdrops;
     {
         const Expr *nodes[2] = {e.kids[0].get(), e.kids[1].get()};
@@ -3557,10 +3168,6 @@ V Emitter::ex_bin(const Expr &e) {
         if (drops.empty() && cdrops.empty()) return {pre, res};
         std::string t = new_tmp("v");
         pre.push_back(cat("Val ", t, " = (", res, ");"));
-        // A temp the comparison finished with is nobody's on the success path
-        // too. Releasing it only when a raise was pending is what leaked one
-        // string per `assert("a" + "b" == "ab")`: the error path was covered and
-        // the path a correct program takes was not.
         for (auto &d : drops) pre.push_back(cat("vdrop_temp(", d, ");"));
         for (auto &d : cdrops) pre.push_back(d);
         pre.push_back(err_check_line());
@@ -3766,9 +3373,6 @@ V Emitter::ex_slice(const std::string &name, const ExprList &args) {
         return {pre, cat("vslice_of_ptr(", b.val, ", ", n.val, ", vint(", code, "))")};
     }
     if (name == "slice_of_struct") {
-        // slice_of_struct(p, n, "T"): a window over a table of C records. The
-        // stride is the record's size, so the layout stays the compiler's and
-        // only the step is BRAT's.
         need_arity(args, 3, name);
         const Expr &sn = *args[2];
         if (sn.k != EK::Str) throw EmitError("slice_of_struct wants a struct name as a string literal");
@@ -3780,10 +3384,6 @@ V Emitter::ex_slice(const std::string &name, const ExprList &args) {
         return {pre, cat("vslice_of_struct(", p0.val, ", ", n0.val, ", vint(sizeof(bf_", sn.a, ")))")};
     }
     if (name == "slice_struct_of") {
-        // slice_struct_of([a, b, c]): a window over elements built in the
-        // program. A table of records is read-only, so this is how a window of
-        // structs is written: the store reaches the element the literal made,
-        // and the elements live exactly as long as the window does.
         need_arity(args, 1, name);
         const Expr &lit = *args[0];
         if (lit.k != EK::VecLit)
@@ -3883,8 +3483,55 @@ V Emitter::ex_slice(const std::string &name, const ExprList &args) {
     throw EmitError("unknown slice builtin " + name);
 }
 
+static const Expr *numeric_literal(const Expr *e, bool &negated) {
+    negated = false;
+    if (e->k == EK::Un && e->a == "-" && e->kids.size() == 1 && e->kids[0]->k == EK::Num) {
+        negated = true;
+        return e->kids[0].get();
+    }
+    return e->k == EK::Num ? e : nullptr;
+}
+
+static bool numeric_table(const ExprList &items, bool &floats, std::vector<std::string> &cells) {
+    cells.clear();
+    cells.reserve(items.size());
+    for (size_t i = 0; i < items.size(); i++) {
+        bool negated;
+        const Expr *lit = numeric_literal(items[i], negated);
+        if (!lit) return false;
+        if (i == 0) floats = lit->is_float;
+        if (lit->is_float != floats) return false;
+        if (floats) {
+            double d = negated ? -lit->f : lit->f;
+            if (std::isnan(d) || std::isinf(d)) return false;
+            cells.push_back(repr_f64(d));
+        } else {
+            cells.push_back(clit64(negated ? static_cast<int64_t>(0 - static_cast<uint64_t>(lit->i)) : lit->i));
+        }
+    }
+    return true;
+}
 
 V Emitter::ex_vec(const ExprList &items) {
+    constexpr size_t table_threshold = 64;
+    bool floats = false;
+    std::vector<std::string> cells;
+    if (items.size() >= table_threshold && numeric_table(items, floats, cells)) {
+        std::string t = new_tmp("v");
+        std::string tbl = new_tmp("tbl");
+        std::string idx = new_tmp("ti");
+        std::string row;
+        for (size_t i = 0; i < cells.size(); i++) {
+            if (i) row += ", ";
+            row += cells[i];
+        }
+        std::vector<std::string> pre = {
+            cat("static const ", floats ? "double " : "int64_t ", tbl, "[", cells.size(), "] = {", row, "};"),
+            cat("Vec *", t, " = vvec_cap(", cells.size(), ");"),
+            cat("for (size_t ", idx, " = 0; ", idx, " < ", cells.size(), "; ", idx, "++) vec_push(", t,
+                ", ", floats ? "vfloat(" : "vint(", tbl, "[", idx, "]));")};
+        return {pre, cat("vvecv(", t, ")")};
+    }
     std::string t = new_tmp("v");
     std::vector<std::string> pre = {cat("Vec *", t, " = vvec();")};
     CleanupGuard guard{call_cleanup, call_cleanup.size()};
@@ -4102,19 +3749,8 @@ void Emitter::emit_loop_drops(const StmtList &body, const std::string &ind) {
     walk(body);
 }
 
-// Does every `return` in this body hand back a value the callee owns?
-//
-// The annotation is not the truth: `fn first<T>(v) -> i64 { return v[0] }` says
-// i64 and hands back a string, and `safe_double(x) -> i64` in klib.brat returns
-// `Ok(x * 2)`. A caller that believes the annotation treats the result as an
-// alias, never releases it, and the value leaks. So the body is asked directly,
-// through the same `dec_able` question the holders ask, to a fixpoint because
-// one such function may call another.
 static bool body_returns_owned(const StmtList &body, const HeapNames &heap);
 
-// A number, a bool or None: there is nothing in it to release. `chr` answers
-// at most four bytes, which a string keeps inline. The methods are the ones
-// that answer a length, an index or nothing.
 static bool scalar_result(const Expr &e) {
     switch (e.k) {
     case EK::Num: case EK::Bool: case EK::None: case EK::Un:
@@ -4128,17 +3764,11 @@ static bool scalar_result(const Expr &e) {
     }
 }
 
-// Every `return` this statement contains has to hand back an owned value, or
-// one with nothing to release: `return -n` beside `return name + "!"` must not
-// make the fn one whose result nobody releases. A fn with no `return` at all
-// answers None. An uncaught `raise(...)` or `?` leaves the frame with an owned
-// `Err` tag via `verr_leave()`.
 static bool stmt_returns_owned(const Stmt &s, const HeapNames &heap) {
     switch (s.k) {
     case SK::Return: {
         if (!s.e1 || scalar_result(*s.e1)) return true;
         if (s.e1->k == EK::Var) return true;
-        // A bare uppercase local parses as a zero-argument call.
         if (s.e1->k == EK::Call && s.e1->kids.empty() &&
             heap.count(LOCAL_BINDING_PREFIX + s.e1->a)) return true;
         if (s.e1->k == EK::Move && !s.e1->kids.empty() && s.e1->kids[0]->k == EK::Var) return true;
@@ -4163,7 +3793,6 @@ static bool body_returns_owned(const StmtList &body, const HeapNames &heap) {
     return true;
 }
 
-// The part of `heap_returns()` that is the same in every fn.
 std::set<std::string> Emitter::heap_returns_prog() {
     std::set<std::string> out_;
     auto add_fn_names = [](std::set<std::string> &dst, const std::string &name) {
@@ -4183,29 +3812,19 @@ std::set<std::string> Emitter::heap_returns_prog() {
             add_fn_names(out_, name);
         }
     }
-    // `Has(Ok(9))` builds a fresh tag in place of the call. The constructors
-    // go in ahead of the bodies, so that `fn leaf() { return Has(1) }` counts
-    // as a function that returns an owned value.
     for (const auto &[name, entry] : fns)
         if (entry.ctor) out_.insert(name);
-    // Bodies that prove it, whatever the annotation claims. Two passes reach
-    // the usual fixpoint: a helper used by a helper.
     for (;;) {
         std::set<std::string> grown = out_;
         for (const auto &[name, entry] : fns) {
             if (!entry.decl || entry.ctor) continue;
             size_t sep = name.find_last_of(":.");
             std::string short_name = sep == std::string::npos ? name : name.substr(sep + 1);
-            // A nested fn is registered as `name@seq` and called as `name`.
             short_name.resize(std::min(short_name.size(), short_name.find('@')));
-            // A call to itself is taken as owned, by induction on recursion depth.
             auto names = std::make_shared<std::set<std::string>>(grown);
             std::set<std::string> &with_self = *names;
             with_self.insert(short_name);
             with_self.insert(name);
-            // `return g(x)` through a closure bound in this body, a parameter
-            // or a script-level `let` is an owned value here as well, not only
-            // while this function is the one being emitted.
             Names bound(global_lets.begin(), global_lets.end());
             collect_vars(view(entry.decl->body), bound);
             for (const auto &p : entry.decl->params) bound.insert(p.name);
@@ -4223,8 +3842,6 @@ std::set<std::string> Emitter::heap_returns_prog() {
     return out_;
 }
 
-// Changes whenever something `heap_returns_prog()` reads does: a fn or a
-// type is declared, or a pass puts another body in place of a fn's.
 uint64_t Emitter::heap_prog_stamp() const {
     uint64_t h = 1469598103934665603ull;
     auto mix = [&h](uint64_t v) { h = (h ^ v) * 1099511628211ull; };
@@ -4244,8 +3861,6 @@ HeapNames Emitter::heap_returns() {
         heap_prog = std::make_shared<const std::set<std::string>>(heap_returns_prog());
         heap_prog_at = stamp;
     }
-    // Local closure calls can return any Val. Uppercase bare bindings are
-    // encoded as zero-argument calls too; mark them to keep those reads borrowed.
     bool same = heap_local && heap_local_syms.size() == sym.size() &&
                 heap_local_cap.has_value() == cap.has_value() &&
                 (!cap || *heap_local_cap == cap->second);
@@ -4275,16 +3890,10 @@ HeapNames Emitter::heap_returns() {
     return HeapNames{heap_prog, heap_local};
 }
 
-/* A call that only reads its argument (`len`, `str`, `tagof`, `is_err`). */
 V Emitter::read_only(const Expr &arg, const std::string &fn) {
     return read_only_call(arg, [&fn](const std::string &v) { return cat(fn, "(", v, ")"); });
 }
 
-/* Evaluate `mk` over an argument that is read, never kept.
- *
- * A value the argument built has nobody else: `len(v.join("/"))` leaked the
- * joined string, `is_err("xx".parse_float())` leaked the tag. Read through a temp
- * so the value can be released as soon as the answer exists. */
 V Emitter::read_only_call(const Expr &arg, const std::function<std::string(const std::string &)> &mk) {
     V a = ex(arg);
     if (!dec_able(arg, heap_returns())) return {a.pre, mk(a.val)};
@@ -4295,13 +3904,6 @@ V Emitter::read_only_call(const Expr &arg, const std::function<std::string(const
     return {a.pre, t + "_r"};
 }
 
-/* A part read out of a tag (`x?`, `x.unwrap()`).
- *
- * The tag owns the payload, so the payload is counted once for the caller. When
- * the tag was built for this expression -- `Ok(42)?`, `f().unwrap()` -- nothing
- * else holds it and the tag is released here; that decision is made on the
- * expression, because at runtime a binding and a temporary are the same value.
- */
 V Emitter::part_of_temp(const V &a, const Expr &src, const std::string &open,
                         const std::string &close) {
     const std::string expr = cat(open, a.val, close);
@@ -4662,7 +4264,6 @@ V Emitter::ex_mcall(const Expr &e) {
     if (obj->k == EK::Call && obj->kids.empty() && !obj->a.empty() && obj->a.find('.') == std::string::npos &&
         obj->a[0] >= 'A' && obj->a[0] <= 'Z' &&
         (sym.count(obj->a) || (cap && cap->second.count(obj->a)))) {
-        // A bare uppercase local parses as a zero-arg call; `C.len()` reads the local.
         obj_owned = mk_var(obj->a);
         obj = obj_owned.get();
     }
@@ -4671,25 +4272,15 @@ V Emitter::ex_mcall(const Expr &e) {
     if (obj->k == EK::Call && obj->kids.empty() && !obj->a.empty() &&
         obj->a.find('.') == std::string::npos && obj->a[0] >= 'A' && obj->a[0] <= 'Z' &&
         !sym.count(obj->a) && !(cap && cap->second.count(obj->a))) {
-        // `Type.make(x)`: an `impl` function without `self`. Only rewrite when
-        // the `impl` declares the name without a receiver so unit enum variants
-        // like `Red.code()` still construct the variant and dispatch on it.
         auto it = fns.find(obj->a + "." + meth);
         if (it != fns.end() && !it->second.ctor && it->second.decl) {
-            // ex_dotted() emits this under the `meth:` key the body is defined
-            // with, and answers a method that wants a receiver with `needs
-            // instance`. Going through mk_call() instead would ask for
-            // `fn:Type.name`, which is forward declared and never defined.
-            // `Red.code()` does not come here: the key is `Color.code`, so the
-            // receiver is still built and dispatched on its variant.
             return ex_dotted(obj->a + "." + meth, args);
         }
     }
     auto path = name_path(*obj);
     if (path && !sym.count(head_of(*path)) && !(cap && cap->second.count(head_of(*path)))) {
-        // Static path: the callee is resolved by name, so no receiver storage is read.
         std::vector<ExprP> call_args;
-        for (const Expr *a : args) call_args.push_back(clone(*a));
+        for (const Expr *a : args) call_args.push_back(clone_expr(*a));
         owned.push_back(mk_call(*path + "." + meth, std::move(call_args)));
         return ex(*owned.back());
     }
@@ -4751,9 +4342,6 @@ V Emitter::ex_mcall(const Expr &e) {
         return {pre, tr};
     }
     V o = ex(*obj);
-    // `"a,b".split(",")` or `a[0].push(3)` builds or fetches a receiver nothing
-    // else names: release it once the call returns unless the method returns the
-    // receiver itself (`SELF_RESULT`), which a failed `sort` does not.
     std::string recv;
     if (dec_able(*obj, heap_returns())) {
         recv = new_tmp("r");
@@ -5021,8 +4609,6 @@ V Emitter::ex_mapfilter(const Expr &obj, const std::string &meth, const Expr *ar
     V a = ex(*arg);
     std::vector<std::string> pre = o.pre;
     for (auto &p : a.pre) pre.push_back(p);
-    // vmap_with releases the closure it is given, so a binding the caller still
-    // owns gets one more reference and a temporary is handed over as it is.
     return {pre, cat("vmap_with(", o.val, ", ", keep(*arg, a.val), ", \"", clit(meth), "\")")};
 }
 
@@ -5040,8 +4626,7 @@ bool Emitter::fusible_expr(const Expr &e, const std::set<std::string> &pset) con
         return (e.a == "-" || e.a == "!") && !e.kids.empty() && fusible_expr(*e.kids[0], pset);
     case EK::Bin:
         return (e.a == "+" || e.a == "-" || e.a == "*" || e.a == "/" || e.a == "%" ||
-                e.a == "==" || e.a == "!=" || e.a == "<" || e.a == ">" ||
-                e.a == "<=" || e.a == ">=" || e.a == "&&" || e.a == "||") &&
+                is_cmp_op(e.a) || e.a == "&&" || e.a == "||") &&
                e.kids.size() == 2 && fusible_expr(*e.kids[0], pset) && fusible_expr(*e.kids[1], pset);
     case EK::Idx:
         return e.kids.size() == 2 && fusible_expr(*e.kids[0], pset) && fusible_expr(*e.kids[1], pset);
@@ -5429,8 +5014,6 @@ V Emitter::ex_parfor(const Expr &e) {
     }
     const int opcode = fn_code("fn:" + fn_key(e.b));
     pre.push_back(cat("Val ", opc, " = vclosure0(", opcode, ");"));
-    // `vparfor` consumes the closures and the unit, not the vector it reads: a
-    // vector built for this loop alone is released here.
     const Expr &src = *e.kids[0];
     const bool built = (src.k == EK::Call || src.k == EK::MCall || src.k == EK::Idx ||
                         src.k == EK::Field || src.k == EK::Quest) &&
@@ -5490,7 +5073,6 @@ V Emitter::ex_closure(const Expr &e) {
     return {pre, t};
 }
 
-
 std::string Emitter::var_ref(const std::string &name) {
     if (ub_ints.count(name)) return cat("vint(ub_", cname(name), ")");
     if (ub_floats.count(name)) return cat("vfloat(ubf_", cname(name), ")");
@@ -5500,11 +5082,6 @@ std::string Emitter::var_ref(const std::string &name) {
     return cname(name);
 }
 
-// The element type of `p[i]`, when `p` is a `ptr[T]` binding. Only a bare
-// binding carries the type, and only the annotation declares it: a plain `ptr`
-// keeps the old behaviour, so nothing that compiles today changes meaning.
-// The element a window declares, for a `slice[T]` binding or for a
-// `slice_of_struct(...)` written at the point of the call.
 std::string Emitter::slice_elem(const Expr &e) {
     if (e.k == EK::Var) {
         auto it = sym.find(e.a);
@@ -5521,9 +5098,6 @@ std::string Emitter::ptr_elem(const Expr &base) {
     return it == sym.end() ? "" : it->second.ptr;
 }
 
-// `p[i]` where `p: ptr[T]`: the element, not the address. A C record is read
-// with the layout the extern struct declares; a machine word is read at the
-// width the element names, so `ptr[i32]` reads four bytes and not eight.
 V Emitter::ex_ptr_idx(const std::string &elem, const Expr &base, const Expr &idx) {
     V a = ex(base);
     V b = ex(idx);
@@ -5554,9 +5128,6 @@ V Emitter::ex_ptr_idx(const std::string &elem, const Expr &base, const Expr &idx
     return {pre, r};
 }
 
-// `p[i] = v`: the store, at the element's width. A table of records is written
-// by the function that owns the buffer (`ptr_write_struct`); a silent store
-// here would be a memcpy of a layout BRAT only knows by its size.
 void Emitter::st_ptr_setidx(const std::string &elem, const Stmt &s, const std::string &ind) {
     V a = ex(*s.e1);
     V i = ex(*s.e2);
@@ -5599,7 +5170,6 @@ std::optional<std::string> Emitter::place_root(const Expr &e) {
     case EK::Idx:
         return place_root(*e.kids[0]);
     case EK::Call:
-        // Reading an element: a place expression rooted at the container.
         if (e.a == "__at" && !e.kids.empty()) return place_root(*e.kids[0]);
         return std::nullopt;
     default:
@@ -5613,9 +5183,6 @@ bool Emitter::moves_owned_local(const Expr &e) const {
     return it != sym.end() && it->second.own == Own::Owned;
 }
 
-// A bare global is read where it is used and holds no count of its own. A call
-// evaluated after it may assign the global, and that frees what was read:
-// `print(g, f())` printed a freed string, `n + f()` added the new `n`.
 bool Emitter::global_read(const Expr &e) const {
     return e.k == EK::Var && global_lets.count(e.a) && !dfb_locals.count(e.a) &&
            !ub_ints.count(e.a) && !ub_floats.count(e.a) && !cur_params.count(e.a);
@@ -5640,8 +5207,6 @@ std::string Emitter::own_operand(const Expr &e, const std::string &val) {
     return keep(e, val);
 }
 
-// A condition only asks whether a value is true. Drop any temporary heap value
-// built to test the condition (`&&`/`||`/`or`, `xs[0]`, `p.s`, `f()`).
 std::string Emitter::truth(const Expr &e, const std::string &val, std::vector<std::string> &lines) {
     if (is_imm_expr(e) || (!yields_operand(e) && !dec_able(e, heap_returns())))
         return cat("vis_true(", val, ")");
@@ -5655,7 +5220,6 @@ std::string Emitter::truth(const Expr &e, const std::string &val, std::vector<st
 
 std::vector<std::string> Emitter::capture(const std::string &cm, const std::string &var, int64_t slot) {
     std::string ref = var_ref(var);
-    // The frame and closure hold independent references to captured values.
     captured.insert(var);
     return {cat("vrc_inc(", ref, ");"),
             cat("*vclosure_env_at(", cm, ", ", slot, ") = ", ref, ";")};
@@ -5668,42 +5232,31 @@ Own Emitter::own_of(const Expr &e) {
     case EK::None:
     case EK::Str:
     case EK::RStr:
-        return Own::Copy;   // scalars and string literals are immortal
+        return Own::Copy;
     case EK::Var:
-        // The binding/set path increments aliases before storing them. That
-        // increment is owned by the destination even when the source is a
-        // parameter, capture, or another local; treating it as a borrow leaked
-        // one reference at every scope exit.
         return Own::Owned;
     case EK::Move:
-        // A move takes the reference. A whole-value `move x` takes the one the
-        // source held and invalidates it; a projection move `move p.x` is handed
-        // a reference of its own by the `let`. Classified as a borrow, that
-        // reference was never released and every projection move leaked a value.
         return Own::Owned;
     case EK::Closure:
         return Own::Owned;
     case EK::ParFor:
-        return Own::Owned;   // the fold builds its own value
+        return Own::Owned;
     case EK::VecLit:
     case EK::MapLit:
     case EK::StructLit:
-        return Own::Owned;   // fresh heap container
+        return Own::Owned;
     case EK::Bin:
-        return Own::Owned;   // fresh result; vdrop is a no-op for scalars
+        return Own::Owned;
     case EK::Un:
         return Own::Copy;
     case EK::Or:
-        return Own::Owned;   // one counted reference, whichever side wins
+        return Own::Owned;
     case EK::Quest:
-        // `x?` takes a reference out of the tag (`vtag_payload` counts it), so the
-        // binding that receives it owns that reference. Calling it a copy left the
-        // payload -- a struct, a vector, a string -- allocated for the whole run.
         return Own::Owned;
     case EK::Field:
-        return Own::Owned;    // `s.f` hands back its own reference
+        return Own::Owned;
     case EK::Idx:
-        return Own::Owned;    // `a[i]` hands back its own reference (vat_owned)
+        return Own::Owned;
     case EK::Call:
     case EK::MCall:
         if (e.k == EK::Call && (e.a == "Ok" || e.a == "Err" || e.a == "Some")) return Own::Owned;
@@ -5713,8 +5266,6 @@ Own Emitter::own_of(const Expr &e) {
     return Own::Owned;
 }
 
-// True when `e` reads a part (element, field) of the binding `root` rather than
-// the binding itself.
 bool Emitter::part_of_local(const Expr &e, const std::string &root) {
     auto it = sym.find(root);
     if (it == sym.end() || it->second.own != Own::Owned) return false;
@@ -5736,8 +5287,6 @@ void Emitter::emit_drop(const std::string &name, const std::string &ind) {
     ln(ind, cat(sym[name].cn, " = vnil();"));
 }
 
-// Release owned locals at function exit. `at_return` marks an explicit `return`
-// path and `skip` names the binding transferred to the caller on that path.
 void Emitter::emit_fn_drops(const std::string &ind, const std::string &skip,
                             bool at_return, const Names &keep) {
     if (!at_return && skip.empty() && keep.empty() && frame_arr_n > 0) {
@@ -6168,10 +5717,6 @@ void Emitter::emit_block(const StmtList &body, const std::string &ind) {
 }
 
 void Emitter::emit_loop_exit(const std::string &k, const std::string &ind) {
-    // Every lexical block between the loop boundary and this exit is left by
-    // break/continue. Release block-local owned slots before draining defers
-    // (such as $arena_leave) so recycled arena chunks never leave stale BHead
-    // pointers in loop-local slots, then join any scope it leaves.
     const size_t scope_depth = loop_exit_depths.empty()
         ? scopes.size() : loop_exit_depths.back().first;
     const size_t defer_depth = loop_exit_depths.empty()
@@ -6213,7 +5758,7 @@ void Emitter::emit_defer(const Expr &e, const std::string &ind, int line) {
     Stmt &syn = synth.emplace_back();
     syn.k = SK::Expr;
     syn.line = line > 0 ? line : 1;
-    syn.e1 = clone(e);
+    syn.e1 = clone_expr(e);
     if (!sfile.empty()) local_stmt_files[&syn] = sfile;
     clos.push_back({&no_params(), StmtList{&syn}, capnames, false, sfile});
     std::string cm = new_tmp("m");
@@ -6277,6 +5822,40 @@ static void assigned_vars_in(const StmtList &stmts, std::set<std::string> &out) 
             break;
         }
     }
+}
+
+std::optional<std::string> Emitter::ub_cond(const Expr &e) const {
+    if (e.k != EK::Bin || !is_cmp_op(e.a)) return std::nullopt;
+    const Expr &l = *e.kids[0], &r = *e.kids[1];
+    if (!ub_ints.empty() && ub_expr_ok(l) && ub_expr_ok(r) && !ub_may_raise(l) && !ub_may_raise(r))
+        return cat("(", ub_ex(l), ") ", e.a, " (", ub_ex(r), ")");
+    if (!ub_floats.empty() && ubf_expr_ok(l) && ubf_expr_ok(r) && !ubf_may_raise(l) && !ubf_may_raise(r))
+        return ubf_cmp_c(e.a, ubf_ex(l), ubf_ex(r));
+    return std::nullopt;
+}
+
+Emitter::LoopSnap Emitter::enter_loop(const StmtList &body, std::set<std::string> defs) {
+    assigned_vars_in(body, defs);
+    for (const auto &nm : defs) {
+        moved.erase(nm);
+        dropped.erase(nm);
+    }
+    return {moved, dropped};
+}
+
+void Emitter::leave_loop(const LoopSnap &snap) {
+    moved = intersect_names(snap.moved, moved);
+    dropped = intersect_names(snap.dropped, dropped);
+}
+
+void Emitter::emit_loop_body(const Stmt &s, const std::string &ind,
+                             const std::vector<std::string> &after) {
+    loop_exit_depths.emplace_back(scopes.size(), dfb.size());
+    emit_block(view(s.body), ind + "  ");
+    loop_exit_depths.pop_back();
+    ln(ind, "}");
+    for (const auto &line : after) ln(ind, line);
+    emit_loop_drops(view(s.body), ind);
 }
 
 static bool block_returns(const StmtList &stmts);
@@ -6349,8 +5928,6 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
             V v = ex(e);
             for (auto &p : v.pre) ln(ind, p);
             if (relet.count(name)) {
-                // A second `let` of the name takes the binding over, after the
-                // right side had its chance to read the old value.
                 std::string tmp = new_tmp("v");
                 ln(ind, cat("Val ", tmp, " = (", keep(e, v.val), ");"));
                 ln(ind, cat("vrelease(", cname(name), ");"));
@@ -6393,9 +5970,6 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
             own = Own::Owned;
         }
         if (e.k == EK::Move && !e.kids.empty() && e.kids[0]->k == EK::Var) {
-            // Only `move x` empties `x`. A projection move leaves the parent
-            // owning its other fields, and marking the root moved here is what
-            // kept the parent from ever being released.
             auto src = place_root(e);
             if (src) moved.insert(*src);
         }
@@ -6403,10 +5977,6 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
         bool is_relet = relet.count(name) && d != sym.end() && !moved.count(name) &&
                         !dropped.count(name);
         if (relet.count(name) && own == Own::Copy) own = Own::Owned;
-        // `let p: ptr[T]` -- the element is part of the declaration, and it is
-        // what `p[i]` reads through later. Without an annotation, a call that
-        // returns `ptr[T]` is the declaration: `let p = node_new(...)` is the
-        // normal shape of a C API and needs no second spelling.
         std::string prel;
         std::string selems;
         if (s.ann && s.ann->rfind("slice[", 0) == 0 && s.ann->back() == ']')
@@ -6426,7 +5996,6 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
         std::string cn = var_def(name, own, prel, selems);
         assigned.insert(name);
         if (is_relet) {
-            // After the RHS: it may still read the previous pass value.
             std::string tmp = new_tmp("v");
             ln(ind, cat("Val ", tmp, " = (", v.val, ");"));
             ln(ind, cat("vrelease(", d->second.cn, ");"));
@@ -6493,7 +6062,7 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
                         bin->k = EK::Bin;
                         bin->a = "+";
                         bin->kids.push_back(std::move(lhs));
-                        bin->kids.push_back(clone(*re));
+                        bin->kids.push_back(clone_expr(*re));
                         Stmt step;
                         step.k = SK::Set;
                         step.line = s.line;
@@ -6529,8 +6098,6 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
                 v.val = h;
                 drop.push_back(h);
             }
-            // `s = s + f()`: the append must not read the value a failed `f`
-            // left behind; the error goes to the enclosing try.
             if (!v.pre.empty() && may_raise(*e.kids[1])) emit_err_check(ind);
             own = global_binding ? Own::Copy : Own::Owned;
             std::string cn_tmp = var_def(tgt, own);
@@ -6541,7 +6108,6 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
             if (dec_able(e, heap_returns())) {
                 if (auto d = owned_temp(e, v.val)) drop.push_back(*d);
             }
-            // `n = n + f()`: see the append case above.
             if (!v.pre.empty() && may_raise(e)) emit_err_check(ind);
             own = own_of(e);
             if ((tgt.empty() || tgt[0] != '@') && e.k == EK::Field) own = Own::Owned;
@@ -6567,17 +6133,12 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
         }
         std::string cn = var_def(tgt, own);
         assigned.insert(tgt);
-        // Do not overwrite the target binding if evaluating the RHS raised an error.
         if (self_concat || release || may_raise(e)) {
             std::string tmp = new_tmp("v");
             ln(ind, cat("Val ", tmp, " = (", v.val, ");"));
             emit_err_check(ind, drop);
-            // After the RHS, so a hot store loop pays one dec per store. Never
-            // for an append: `vadd_self` hands back the receiver itself.
             if (release && !self_concat) ln(ind, cat("vrelease(", d->second.cn, ");"));
             ln(ind, cat(cn, " = ", tmp, ";"));
-            // `vadd_self` copies the right side in and keeps its own reference,
-            // so the temp this statement built dies here, not only on error.
             if (self_concat)
                 for (auto &t : drop) ln(ind, cat("vdrop_temp(", t, ");"));
         } else {
@@ -6680,9 +6241,6 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
         return;
     }
     case SK::Return: {
-        // A bare uppercase binding parses as a zero-argument call. `return X`
-        // reads a place like `return x` does, and has to hand the caller a
-        // reference of its own the same way.
         const Expr *ret = s.e1.get();
         ExprP ret_var;
         if (ret->k == EK::Call && ret->kids.empty() && !ret->a.empty() &&
@@ -6702,9 +6260,6 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
             emit_err_check(ind);
             err_scope_depth = saved_scope_depth;
         }
-        // `v.val` can still raise: `return v[i]` is one `vat_owned` with no
-        // statement of its own. In a `try` body that error belongs to the
-        // `catch`, so the value is computed and checked before the jump out.
         if (err_goto) {
             std::string t = new_tmp("rv");
             ln(ind, cat("Val ", t, " = (", v.val, ");"));
@@ -6714,13 +6269,7 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
             err_scope_depth = saved_scope_depth;
             v.val = t;
         }
-        // The value leaves with the caller; the exit drops must not free it.
-        // `a[i]` already hands back a reference the holder owns (vat_owned), so
-        // the container can just be dropped at the exit like any other local;
-        // lifting the part out and stealing it was the pre-vat_owned shape.
         const bool owned_part = dec_able(*ret, heap_returns());
-        // `r.sort()` is `r` itself and `r.first()` is a part of it, so the value belongs to the
-        // root `r` belongs to.
         const Expr *alias = ret;
         bool part_call = false;
         while (alias->k == EK::MCall && !alias->kids.empty() &&
@@ -6735,19 +6284,12 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
         std::string steal_cn;
         if (root && !owned_part && sym.count(*root)) {
             if (is_part) {
-                // `return v[0]` hands out a part of a local container: the part is
-                // lifted into a temp, then the container goes.
                 std::string t = new_tmp("c");
                 ln(ind, "Val " + t + " = (" + v.val + ");");
                 ln(ind, "vdrop_recv_part(" + sym[*root].cn + ", " + t + ");");
-                // The container reference was consumed above. Clear its slot so
-                // shared exit cleanup cannot release the stale pointer again.
                 ln(ind, sym[*root].cn + " = vnil();");
                 v.val = t;
             } else if (global_lets.count(*root) || fin == "__fin_top") {
-                // A script-level binding outlives the frame that returns it, so
-                // the caller gets a reference of its own; without the inc nobody
-                // may release the result.
                 if (global_lets.count(*root)) v.val = cat("vrc_inc(", v.val, ")");
                 shared.insert(*root);
             } else if (sym[*root].own == Own::Owned) {
@@ -6794,20 +6336,12 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
     case SK::Expr: {
         V v = ex(*s.e1);
         for (auto &p : v.pre) ln(ind, p);
-        // The checker reads the body of a fn it can name. A method and a
-        // closure held in a variable it cannot, and the `Err` of their `raise`
-        // came back as a value that this statement dropped: `s.save()` inside
-        // a `try` went on as if it had saved. Such a call is the call with `?`.
         const Expr &call = *s.e1;
         const bool unseen = call.k == EK::MCall ||
             (call.k == EK::Call && !fns.count(call.a) &&
              (sym.count(call.a) || (cap && cap->second.count(call.a))));
         const bool owned = dec_able(call, heap_returns());
         if (owned || unseen) {
-            // A statement whose value nobody keeps owns it. `vadd(vlit("a"),
-            // vlit("b"))` in an `assert` builds a string, and leaving it as
-            // `(void)(...)` leaked it once per evaluation; the temp is released
-            // before the error check, so a raise cannot skip it.
             std::string t = new_tmp("ex");
             ln(ind, cat("Val ", t, " = (", v.val, ");"));
             if (unseen) ln(ind, cat("(void)", cur_ret_early == 'R' ? "vquest_ret(" : "vquest(", t, ");"));
@@ -6820,18 +6354,8 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
     }
     case SK::If: {
         std::string cond_c;
-        if (!ub_ints.empty() && s.e1->k == EK::Bin &&
-            (s.e1->a == "==" || s.e1->a == "!=" || s.e1->a == "<" || s.e1->a == ">" ||
-             s.e1->a == "<=" || s.e1->a == ">=") &&
-            ub_expr_ok(*s.e1->kids[0]) && ub_expr_ok(*s.e1->kids[1]) &&
-            !ub_may_raise(*s.e1->kids[0]) && !ub_may_raise(*s.e1->kids[1])) {
-            cond_c = cat("(", ub_ex(*s.e1->kids[0]), ") ", s.e1->a, " (", ub_ex(*s.e1->kids[1]), ")");
-        } else if (!ub_floats.empty() && s.e1->k == EK::Bin &&
-            (s.e1->a == "==" || s.e1->a == "!=" || s.e1->a == "<" || s.e1->a == ">" ||
-             s.e1->a == "<=" || s.e1->a == ">=") &&
-            ubf_expr_ok(*s.e1->kids[0]) && ubf_expr_ok(*s.e1->kids[1]) &&
-            !ubf_may_raise(*s.e1->kids[0]) && !ubf_may_raise(*s.e1->kids[1])) {
-            cond_c = ubf_cmp_c(s.e1->a, ubf_ex(*s.e1->kids[0]), ubf_ex(*s.e1->kids[1]));
+        if (auto fast = ub_cond(*s.e1)) {
+            cond_c = std::move(*fast);
         } else {
             V c = ex(*s.e1);
             for (auto &p : c.pre) ln(ind, p);
@@ -6859,9 +6383,6 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
             return;
         }
         if (els->k != SK::Block) {
-            // Braced even for a single statement: the statement may have pre-lines
-            // of its own, and a declaration cannot follow a bare `else`
-            // ("expected expression before `volatile`").
             ln(ind, "} else {");
             st(*els, ind + "  ");
             ln(ind, "}");
@@ -6873,7 +6394,6 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
         const bool else_ret = (els->k == SK::Block) ? block_returns(view(els->body))
                                                      : stmt_returns(*els);
         if (then_ret && !else_ret) {
-            // Keep `moved` / `dropped` from `else`.
         } else if (!then_ret && else_ret) {
             moved = std::move(then_moved);
             dropped = std::move(then_dropped);
@@ -6884,62 +6404,22 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
         return;
     }
     case SK::While: {
-        std::set<std::string> loop_defs;
-        assigned_vars_in(view(s.body), loop_defs);
-        for (const auto &nm : loop_defs) {
-            moved.erase(nm);
-            dropped.erase(nm);
+        const auto snap = enter_loop(view(s.body));
+        if (auto fast = ub_cond(*s.e1)) {
+            ln(ind, cat("while (", *fast, ") {"));
+        } else {
+            V c = ex(*s.e1);
+            ln(ind, "while (1) {");
+            if (trace_lines && s.line > 0) ln(ind + "  ", trace_stmt(s));
+            for (auto &p : c.pre) ln(ind + "  ", p);
+            emit_err_check(ind + "  ");
+            std::vector<std::string> test;
+            const std::string ok = truth(*s.e1, c.val, test);
+            for (auto &p : test) ln(ind + "  ", p);
+            ln(ind + "  ", cat("if (!", ok, ") break;"));
         }
-        auto pre_moved = moved;
-        auto pre_dropped = dropped;
-        auto finish_loop = [&]() {
-            moved = intersect_names(pre_moved, moved);
-            dropped = intersect_names(pre_dropped, dropped);
-        };
-        if (!ub_ints.empty() && s.e1->k == EK::Bin &&
-            (s.e1->a == "==" || s.e1->a == "!=" || s.e1->a == "<" || s.e1->a == ">" ||
-             s.e1->a == "<=" || s.e1->a == ">=") &&
-            ub_expr_ok(*s.e1->kids[0]) && ub_expr_ok(*s.e1->kids[1]) &&
-            !ub_may_raise(*s.e1->kids[0]) && !ub_may_raise(*s.e1->kids[1])) {
-            ln(ind, cat("while ((", ub_ex(*s.e1->kids[0]), ") ", s.e1->a, " (", ub_ex(*s.e1->kids[1]), ")) {"));
-            loop_exit_depths.emplace_back(scopes.size(), dfb.size());
-            emit_block(view(s.body), ind + "  ");
-            loop_exit_depths.pop_back();
-            ln(ind, "}");
-            emit_loop_drops(view(s.body), ind);
-            finish_loop();
-            return;
-        }
-        if (!ub_floats.empty() && s.e1->k == EK::Bin &&
-            (s.e1->a == "==" || s.e1->a == "!=" || s.e1->a == "<" || s.e1->a == ">" ||
-             s.e1->a == "<=" || s.e1->a == ">=") &&
-            ubf_expr_ok(*s.e1->kids[0]) && ubf_expr_ok(*s.e1->kids[1]) &&
-            !ubf_may_raise(*s.e1->kids[0]) && !ubf_may_raise(*s.e1->kids[1])) {
-            ln(ind, cat("while (", ubf_cmp_c(s.e1->a, ubf_ex(*s.e1->kids[0]), ubf_ex(*s.e1->kids[1])), ") {"));
-            loop_exit_depths.emplace_back(scopes.size(), dfb.size());
-            emit_block(view(s.body), ind + "  ");
-            loop_exit_depths.pop_back();
-            ln(ind, "}");
-            emit_loop_drops(view(s.body), ind);
-            finish_loop();
-            return;
-        }
-        V c = ex(*s.e1);
-        ln(ind, "while (1) {");
-        // The condition runs again after the body, which moved the line on.
-        if (trace_lines && s.line > 0) ln(ind + "  ", trace_stmt(s));
-        for (auto &p : c.pre) ln(ind + "  ", p);
-        emit_err_check(ind + "  ");
-        std::vector<std::string> test;
-        const std::string ok = truth(*s.e1, c.val, test);
-        for (auto &p : test) ln(ind + "  ", p);
-        ln(ind + "  ", cat("if (!", ok, ") break;"));
-        loop_exit_depths.emplace_back(scopes.size(), dfb.size());
-        emit_block(view(s.body), ind + "  ");
-        loop_exit_depths.pop_back();
-        ln(ind, "}");
-        emit_loop_drops(view(s.body), ind);
-        finish_loop();
+        emit_loop_body(s, ind);
+        leave_loop(snap);
         return;
     }
     case SK::ForRange: {
@@ -6952,14 +6432,7 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
         ln(ind, cat("int64_t ", lo, " = vlong(", a.val, ");"));
         ln(ind, cat("int64_t ", hi, " = vlong(", b.val, ");"));
         emit_err_check(ind);
-        std::set<std::string> loop_defs{s.a};
-        assigned_vars_in(view(s.body), loop_defs);
-        for (const auto &nm : loop_defs) {
-            moved.erase(nm);
-            dropped.erase(nm);
-        }
-        auto pre_moved = moved;
-        auto pre_dropped = dropped;
+        const auto snap = enter_loop(view(s.body), {s.a});
         ln(ind, cat("for (int64_t ", kk, " = ", lo, "; ", kk, " < ", hi, "; ++", kk, ") {"));
         if (ub_ints.count(s.a)) {
             ln(ind + "  ", cat("ub_", cname(s.a), " = ", kk, ";"));
@@ -6972,13 +6445,8 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
             ln(ind + "  ", cat(cn, " = vint(", kk, ");"));
         }
         assigned.insert(s.a);
-        loop_exit_depths.emplace_back(scopes.size(), dfb.size());
-        emit_block(view(s.body), ind + "  ");
-        loop_exit_depths.pop_back();
-        ln(ind, "}");
-        emit_loop_drops(view(s.body), ind);
-        moved = intersect_names(pre_moved, moved);
-        dropped = intersect_names(pre_dropped, dropped);
+        emit_loop_body(s, ind);
+        leave_loop(snap);
         return;
     }
     case SK::ForIter: {
@@ -6991,14 +6459,7 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
         ln(ind, cat("Vec *", vv, " = viter_vec(", src, ");"));
         emit_err_check(ind, std::vector<std::string>{src});
         std::string iclean = cat("viter_done(", src, ", ", vv, "); vdrop_temp(", src, "); ");
-        std::set<std::string> loop_defs{s.a};
-        assigned_vars_in(view(s.body), loop_defs);
-        for (const auto &nm : loop_defs) {
-            moved.erase(nm);
-            dropped.erase(nm);
-        }
-        auto pre_moved = moved;
-        auto pre_dropped = dropped;
+        const auto snap = enter_loop(view(s.body), {s.a});
         ln(ind, cat("for (int64_t ", kk, " = 0; ", kk, " < ", vv, "->len; ++", kk, ") {"));
         if (reclaim.count(s.a) || relet.count(s.a)) {
             std::string cn = var_def(s.a, Own::Owned);
@@ -7009,17 +6470,10 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
             ln(ind + "  ", cat(cn, " = ", vv, "->items[", kk, "];"));
         }
         assigned.insert(s.a);
-        loop_exit_depths.emplace_back(scopes.size(), dfb.size());
         iter_cleanups.push_back(iclean);
-        emit_block(view(s.body), ind + "  ");
+        emit_loop_body(s, ind, {cat("viter_done(", src, ", ", vv, ");"), cat("vdrop_temp(", src, ");")});
         iter_cleanups.pop_back();
-        loop_exit_depths.pop_back();
-        ln(ind, "}");
-        ln(ind, cat("viter_done(", src, ", ", vv, ");"));
-        ln(ind, cat("vdrop_temp(", src, ");"));
-        emit_loop_drops(view(s.body), ind);
-        moved = intersect_names(pre_moved, moved);
-        dropped = intersect_names(pre_dropped, dropped);
+        leave_loop(snap);
         return;
     }
     case SK::Break:
@@ -7126,7 +6580,6 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
             else var_structs.erase(*s.opt1);
         }
         if (try_ret && !catch_ret) {
-            // Keep `moved` / `dropped` from `catch`.
         } else if (!try_ret && catch_ret) {
             moved = std::move(try_moved);
             dropped = std::move(try_dropped);
@@ -7151,15 +6604,9 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
     }
     case SK::Spawn: {
         int code = fn_code(cat("clo:", clos.size()));
-        // `spawn` snapshots the enclosing frame: capture every local or closure
-        // binding referenced in the spawned block, even if assigned later in
-        // the enclosing scope.
         std::set<std::string> capnames;
         Names mentioned;
         refs_in(view(s.body), mentioned);
-        // A name the block binds before it reads it is a local of the block.
-        // Captured, it was written without a release, so `got = ch.recv()`
-        // in a loop kept every message it replaced.
         std::set<std::string> free_names;
         closure_walk_stmts(view(s.body), {}, free_names);
         Names own_names;
@@ -7195,15 +6642,11 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
     case SK::ExportFn: {
         const FnDecl &f = s.fns[0];
         std::string name = f.name.value_or("");
-        // A nested fn is a plain C function with no frame to read from. In a
-        // closure or a spawn the enclosing locals are the captured names.
         for (const auto &v : closure_free_vars(f))
             if ((sym.count(v) || (cap && cap->second.count(v))) && !global_lets.count(v))
                 throw EmitError(cat(lookup_stmt_file(&s), ":", s.line, ": fn `", name, "` uses `", v,
                                     "` of the enclosing fn: take it as a parameter, or bind a ",
                                     "closure with `let ", name, " = fn(...)`"));
-        // From here on the name means this declaration, whatever another
-        // block of the same function called its own.
         for (const auto &l : late)
             if (l.decl == &f) fn_alias[name] = l.name;
         return;
@@ -7214,7 +6657,6 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
         return;
     }
 }
-
 
 std::pair<std::set<std::string>, std::set<std::string>> reclaim_names(
     const StmtList &body, const std::set<std::string> &params) {
@@ -7268,7 +6710,7 @@ std::pair<std::set<std::string>, std::set<std::string>> reclaim_names(
                 walk(view(st->body2), loop);
                 break;
             default:
-                break;   // a spawn body is its own frame, like a closure
+                break;
             }
         }
     };
@@ -7291,7 +6733,6 @@ std::pair<std::set<std::string>, std::set<std::string>> reclaim_names(
     }
     return {reclaim, relet};
 }
-
 
 void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params, const StmtList &body,
                         const std::set<std::string> *caps, const std::string *fastraw,
@@ -7327,11 +6768,6 @@ void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params,
     auto saved_iter_cleanups = iter_cleanups;
     size_t saved_err_scope_depth = err_scope_depth;
     size_t saved_err_iter_depth = err_iter_depth;
-    // A top-level `let` is a file-scope Val; a function that reads it resolves
-    // the name through the same table as its own locals. A name this closure
-    // captured is the exception: it resolves through the capture map, because
-    // the child holds the value the parent had at the launch, not a window onto
-    // the global the parent may be writing.
     sym.clear();
     for (const auto &n : global_lets)
         if (!caps || !caps->count(n)) sym[n] = Sym{cname(n), Own::Copy, "", ""};
@@ -7375,8 +6811,6 @@ void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params,
     ln("  ", "(void)cap;");
     if (fastraw) {
         const std::string &kind = *fastkind;
-        // Raw-C fast functions return an integer C expression; inspect `fn_ret`
-        // so `-> bool` wraps the result with `vbool(...)` rather than `vint(...)`.
         bool ret_bool = false;
         if (fastname) {
             auto ri = fn_ret.find(*fastname);
@@ -7440,9 +6874,6 @@ void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params,
                     rawargs += ", ";
                 }
                 if (vv.count(names[i])) {
-                    // The tag says vec, not vec[i64]: the raw body reads
-                    // elements without a per-element check, so the wrapper scans
-                    // once and falls back if one is not an int.
                     checks += cat(arg_exprs[i], ".tag == V_VEC && vvec_all_int(", arg_exprs[i], ".as.vec)");
                     rawargs += cat(arg_exprs[i], ".as.vec");
                 } else if (bv.count(names[i])) {
@@ -7483,16 +6914,6 @@ void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params,
     std::set<std::string> vars(names.begin(), names.end());
     collect_vars(body, vars);
     std::set<std::string> caps_set = caps ? *caps : std::set<std::string>();
-    // A script-level `let` is a file-scope Val that `sym` already points at. A
-    // local of the same name would shadow it, and the assignment would land in
-    // the local while the file-scope value the top level wrote stayed `vnil()`
-    // -- `type error in +` on the next read. A captured name is not a global
-    // here: the child holds its own copy by design.
-    // Only globals the body does not bind itself: `fn bump(mut m)` next to a
-    // script-level `let mut m` is a parameter that shadows the global, and
-    // erasing it left the parameter undeclared -- the callee wrote through a
-    // stale local and the top-level release of `m` fired on a freed value
-    // (ASan, map.brat).
     {
         std::set<std::string> own;
         bound_in(body, own);
@@ -7502,7 +6923,6 @@ void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params,
     }
     auto saved_reclaim = reclaim;
     auto saved_relet = relet;
-    // A captured binding has no owner here: releasing it would drop the map's.
     const std::set<std::string> param_names(names.begin(), names.end());
     auto rr = reclaim_names(body, param_names);
     reclaim = rr.first;
@@ -7527,8 +6947,6 @@ void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params,
     moved.clear();
     alias_temps.clear();
     shared.clear();
-    // Per function: a name dropped in one function must still be released in
-    // the next one that happens to use the same identifier.
     dropped.clear();
     captured.clear();
     catch_cns.clear();
@@ -7607,12 +7025,7 @@ void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params,
     nesting--;
     ln("  ", cat(fin, ":"));
     if (move_rt) {
-        // The label is the single exit point, so locals are released here and
-        // not at the end of the body, which every `return` jumps over.
         emit_fn_drops("  ");
-        // The same goes for the counted aliases a `match` takes of its
-        // scrutinee: a `return` from inside an arm jumps over the drop at the
-        // end of the block, so the alias is given back here.
         for (const auto &name : std::set<std::string>(alias_temps)) {
             auto it = sym.find(name);
             if (it == sym.end()) continue;
@@ -7627,8 +7040,6 @@ void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params,
     }
     ln("  ", "bdepth_pop();");
     ln("  ", cat("vdfreset(", dfbname, ");"));
-    // The function is handing back an `Err` of its own: a defer that failed on
-    // the way out does not replace it.
     if (fn_defers)
         ln("  ", "if (verr_pending() && vis_err(__ret) && __ret.as.tv != vunwind.as.tv) "
                  "verr_catch_discard();");
@@ -7664,7 +7075,6 @@ void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params,
     frame_idx = saved_frame_idx;
     cur_ret_early = saved_ret_early;
     var_structs = std::move(saved_var_structs);
-    // A closure is emitted later; it resolves nested fn names as this body did.
     for (size_t i = first_clo; i < clos.size(); i++) clos[i].alias = fn_alias;
 }
 
@@ -8360,7 +7770,6 @@ static void map_cloned_nested_stmts(const std::vector<StmtP> &ob,
         map_cloned_nested_stmts(os.body, ns.body, rep);
         map_cloned_nested_stmts(os.body2, ns.body2, rep);
         if (os.els && ns.els) {
-            std::vector<StmtP> tmp_o, tmp_n;
             for (const Stmt *co = os.els.get(), *cn = ns.els.get(); co && cn;
                  co = co->els.get(), cn = cn->els.get()) {
                 map_cloned_nested_expr(co->e1.get(), cn->e1.get(), rep);
@@ -8370,8 +7779,6 @@ static void map_cloned_nested_stmts(const std::vector<StmtP> &ob,
                 map_cloned_nested_stmts(co->body2, cn->body2, rep);
             }
         }
-        // The copy of a nested fn marks where it is declared. Its body is
-        // emitted from the entry the fn has in `fns`, not from this copy.
         for (size_t j = 0; j < os.fns.size() && j < ns.fns.size(); j++)
             rep[&os.fns[j]] = &ns.fns[j];
     }
@@ -8387,7 +7794,6 @@ static void map_cloned_nested_expr(const Expr *oe, const Expr *ne,
 }
 
 namespace {
-
 struct ShadowRenamer {
     int seq = 0;
     bool changed = false;
@@ -8586,8 +7992,7 @@ struct ShadowRenamer {
         }
     }
 };
-
-}  // namespace
+}
 
 void Emitter::run_shadow_disambig() {
     std::map<const FnDecl *, const FnDecl *> replaced;
@@ -8645,8 +8050,6 @@ void Emitter::run_sra() {
     for (auto &[name, entry] : fns) {
         if (entry.ctor || !entry.decl) continue;
         FnDecl copy = clone_fn(*entry.decl);
-        // Paired before the rewrite: it turns a struct `let` into a `let` per
-        // field, and the two bodies stop lining up statement by statement.
         std::map<const FnDecl *, const FnDecl *> moved;
         map_cloned_nested_stmts(entry.decl->body, copy.body, moved);
         if (sra_rewrite_decl(name, copy)) {
@@ -9017,8 +8420,6 @@ void Emitter::emit_main_open() {
     };
     for (const Stmt *s : top_exe) scan(*s);
     dfb_locals = names;
-    // Track top-level script `let` / `LetTmp` bindings as Owned so their heap
-    // values are released at exit.
     std::set<std::string> script_lets;
     for (const Stmt *s : top_exe)
         if (s->k == SK::Let || s->k == SK::LetTmp) script_lets.insert(s->a);
@@ -9043,12 +8444,8 @@ void Emitter::emit_main_close() {
         ln("  ", "vrc_dec(vvecv(_a));");
         ln("  ", cat("if (verr_pending()) { ", top_fail(), " }"));
     } else {
-        // Release `_a` in script mode (no user `main` consumes it).
         ln("  ", "vrc_dec(vvecv(_a));");
     }
-    // The same slots the normal end releases, for the error exit below. A slot
-    // is emptied when it is released or moved from, so the ones that are gone
-    // by the time of the error cost nothing there.
     std::vector<std::string> fail_drops;
     if (move_rt) {
         for (const auto &name : sorted_sym_names()) {
@@ -9092,8 +8489,6 @@ void Emitter::emit_main_close() {
         ln("    ", "vrelease(__r);");
         ln("    ", "return 1;");
         ln("  ", "}");
-        // `main` may hand back a container or a string; the process is about to
-        // exit, but a leak check still sees it. Read the code first.
         ln("  ", "if (__r.tag == V_INT) { int __code = (int)__r.as.ival; vrelease(__r); return __code; }");
         ln("  ", "fprintf(stderr, \"TypeError: main must return i64, got %s\\n\", __brat_tagname(__r));");
         ln("  ", "vrelease(__r);");
@@ -9101,9 +8496,6 @@ void Emitter::emit_main_close() {
     }
     ln("  ", "return 0;");
     if (top_fail_used) {
-        // The releases come before the report. A binding whose right side
-        // failed holds the error itself, unowned, and a release skips the
-        // error only while it is still pending.
         ln("", "__top_fail:");
         ln("  ", "bexit_release();");
         for (const auto &cn : fail_drops) {
@@ -9337,19 +8729,10 @@ void Emitter::emit_prelude_headers() {
 }
 
 std::string Emitter::emit_program() {
-    // Two passes. A `fn` nested in a body, a closure inside a closure and a
-    // spawn inside a nested fn are all discovered *while* emitting the body,
-    // which is after the point where C needs their prototypes. Pass one emits
-    // into a throwaway buffer purely to learn the complete set; pass two emits
-    // the real text with every prototype up front. `codes` survives, so both
-    // passes number the functions identically.
     out.clear();
     last_dbg_file.clear();
     last_dbg_line = -1;
     last_dbg_next_idx = 0;
-    // The table of nested fns is kept per function, and top-level statements
-    // are not one: a fn declared inside them would have no entry a call
-    // could resolve to.
     for (const Stmt *s : top_exe) {
         const size_t known = late.size();
         collect_nested(*s);
@@ -9415,7 +8798,6 @@ std::string Emitter::emit_program() {
             std::string arg = cat("a", i);
             std::string t;
             if (!ann || *ann == "none") {
-                // No annotation, no C width: the wrapper cannot be declared.
                 ok = false;
                 break;
             }
@@ -9445,7 +8827,6 @@ std::string Emitter::emit_program() {
     mic_slot = -1;
     clos_done = clos_declared = late_done = late_declared = 0;
     tmp = 0;
-    // Ownership is re-derived in pass two; a stale `dropped` would suppress it.
     moved.clear();
     captured.clear();
     shared.clear();
@@ -9458,14 +8839,11 @@ std::string Emitter::emit_program() {
     ln("", "#include <stdlib.h>");
     ln("", "#include <string.h>");
     ln("", "#include <errno.h>");
-    // `offsetof` in the extern-struct layout assertions below.
     ln("", "#include <stddef.h>");
     trace_locs.clear();
     trace_loc_ix.clear();
     trace_locs_idx = out.size();
     if (trace_lines) ln("", "");
-    // C needs a struct defined before the one that holds it by value, and the
-    // declaration order in the file is whatever the author wrote.
     std::vector<std::string> sorted_structs;
     {
         std::set<std::string> seen;
@@ -9477,7 +8855,7 @@ std::string Emitter::emit_program() {
                 std::string bft = *fld.ann;
                 if (bft.rfind("ptr[", 0) != 0) {
                     auto lb = bft.find('[');
-                    if (lb != std::string::npos) bft = bft.substr(0, lb);
+                    if (lb != std::string::npos) bft.resize(lb);
                 }
                 if (structs.count(bft) && bft != n) visit(bft);
             }
@@ -9486,19 +8864,10 @@ std::string Emitter::emit_program() {
         for (const auto &n : struct_order) visit(n);
         for (const auto &kv : structs) visit(kv.first);
     }
-    // Size, alignment and field offsets of every extern struct, computed here.
-    // The C compiler is the only authority on layout, so this is not a second
-    // opinion that can win: the numbers are asserted against it with
-    // `_Static_assert` in the emitted C. What the computation buys is a floor on
-    // the target's rules -- a field spelled at the wrong width, or a target whose
-    // `long` is 4 bytes while `i64` claims 8, fails the build instead of
-    // corrupting the struct at run time.
-    // Use the target's widths, not the host's. An explicit triple determines
-    // them below; without one the layout is LP64's.
     int ffi_pw = 8, ffi_a8 = 8;
     if (!target_triple.empty()) {
         std::string t = target_triple;
-        for (char &ch : t) ch = static_cast<char>(std::tolower(static_cast<unsigned char>(ch)));
+        t = ascii_lower(t);
         const bool is_win = t.find("windows") != std::string::npos ||
                             t.find("win32") != std::string::npos ||
                             t.find("msvc") != std::string::npos ||
@@ -9626,9 +8995,6 @@ std::string Emitter::emit_program() {
             } else if (sty == "i32") {
                 m = cat("int ", sfn, ";");
             } else if (sty == "u8") {
-                // A byte field is one byte: falling through to `int64_t` put
-                // every field after it at the wrong offset, which is exactly
-                // what a packed record cannot survive.
                 m = cat("unsigned char ", sfn, ";");
             } else if (sty == "i8") {
                 m = cat("signed char ", sfn, ";");
@@ -9767,7 +9133,6 @@ std::string Emitter::emit_program() {
     auto rr = reclaim_names(top_exe, {});
     reclaim = rr.first;
     relet = rr.second;
-    // C-callable wrappers for BRAT functions used as callbacks.
     for (const auto &cb : cb_wrappers) {
         const FnDecl &f = *fns[cb.name].decl;
         std::optional<std::string> ret;
@@ -9784,13 +9149,10 @@ std::string Emitter::emit_program() {
             } else if (ann && *ann == "str") {
                 pushes.push_back(cat("vec_push(_a, vstr_ffi_arg(", arg, "));"));
             } else if (ann && (*ann == "f32" || *ann == "f64")) {
-                // `f32` arrives as a C float: widen once, here, because BRAT has
-                // a single float type and the callee expects one.
                 pushes.push_back(cat("vec_push(_a, vfloat((double)", arg, "));"));
             } else if (ann && (ann->rfind("ptr", 0) == 0 || ann->rfind("fn", 0) == 0)) {
                 pushes.push_back(cat("vec_push(_a, vint((int64_t)(intptr_t)", arg, "));"));
             } else if (ann) {
-                // Every integer width, sign-extended: a `short -1` is -1.
                 pushes.push_back(cat("vec_push(_a, vint((int64_t)", arg, "));"));
             }
         }
@@ -9806,8 +9168,6 @@ std::string Emitter::emit_program() {
         for (const auto &p : pushes) ln("  ", p);
         ln("  ", "vcb_check(vnil());");
         ln("  ", cat("Val _r = ", cfn("fn:" + cb.name), "(NULL, _a);"));
-        // The packed arguments belong to this call: C holds nothing from them,
-        // so a wrapper that skips this leaks a Vec per callback invocation.
         ln("  ", "vrc_dec(vvecv(_a));");
         ln("  ", "vcb_check(_r);");
         ln("  ", "if (vdfsp == 0) { free(vdfr); vdfr = NULL; vdfcap = 0; }");
@@ -9820,8 +9180,6 @@ std::string Emitter::emit_program() {
         } else if (ret->rfind("ptr", 0) == 0 || ret->rfind("fn", 0) == 0) {
             ln("  ", cat("return (", ffi_decl_type(*ret), ")(intptr_t)_r.as.ival;"));
         } else if (*ret == "f32" || *ret == "f64") {
-            // BRAT has one float type; a `float` return read out of `ival` is
-            // the float's bit pattern, which is how 3.5 became 4.6e18.
             ln("  ", "return _r.as.fval;");
         } else if (structs.count(*ret)) {
             ln("  ", cat(cb.ret, " _out = ", val_to_c_struct(*ret, "_r", true), ";"));
@@ -10083,11 +9441,9 @@ std::string Emitter::emit_program() {
     return text;
 }
 
-
 bool Emitter::booly(const Expr &e) {
     return e.k == EK::Bool || (e.k == EK::Un && e.a == "!") ||
-           (e.k == EK::Bin && (e.a == "==" || e.a == "!=" || e.a == "<" || e.a == ">" || e.a == "<=" ||
-                               e.a == ">=" || e.a == "&&" || e.a == "||"));
+           (e.k == EK::Bin && (is_cmp_op(e.a) || e.a == "&&" || e.a == "||"));
 }
 
 std::string Emitter::err_scope_unwind() {
@@ -10100,9 +9456,6 @@ std::string Emitter::err_scope_unwind() {
     return out;
 }
 
-// An unhandled error at the top level leaves through the label that releases
-// what the top level holds and then reports the error. A plain `return 1` from
-// the failing statement left all of it allocated.
 std::string Emitter::top_fail() {
     top_fail_used = true;
     return "goto __top_fail;";
@@ -10125,8 +9478,6 @@ std::string Emitter::err_bail() {
 }
 
 std::string Emitter::err_check_line(const std::vector<std::string> &drops) {
-    // `drops` are temps this statement built and handed to nothing: on the way to
-    // the catch their owner is gone, so they are released here.
     std::string rel;
     std::set<std::string> seen;
     for (auto &d : drops) {
@@ -10151,12 +9502,6 @@ void Emitter::emit_err_check(const std::string &ind, const std::vector<std::stri
     ln(ind, err_check_line(drops));
 }
 
-// `&x` -- the address of a binding, as a C pointer the callee writes through.
-//
-// Only a name can be written back through, so `&` takes a name, and the width
-// comes from the extern's `ptr[T]`: an `i32 *` out-parameter is four bytes. The
-// binding's value goes into a scratch of that width; the callee writes the
-// scratch; `out_flush` puts the value back the moment the call returns.
 std::pair<std::vector<std::string>, std::string> Emitter::out_addr(const Expr &e,
                                                                   const std::string *ann) {
     if (e.k != EK::Var) throw EmitError("`&` takes a binding: `let mut p = &x`");
@@ -10214,11 +9559,6 @@ V Emitter::ex_call(const Expr &e) {
     if (name == "print") {
         if (args.empty())
             return {{}, "(BRAT_PRINT_LOCK(), vprint_nl(), BRAT_PRINT_UNLOCK(), vint(0))"};
-        // vprint reads its argument; a value this statement built is nobody's
-        // afterwards, and leaving it was a leak of one container per print.
-        // `print(move m)` took `m` out of its binding, which is the same.
-        // A later argument that raises skips the print, so the parts built
-        // before it ride in `call_cleanup` until the line is out.
         std::vector<std::string> pre_all, parts, mine;
         CleanupGuard guard{call_cleanup, call_cleanup.size()};
         for (size_t ai = 0; ai < args.size(); ai++) {
@@ -10226,8 +9566,6 @@ V Emitter::ex_call(const Expr &e) {
             V v = ex(*a);
             for (auto &p : v.pre) pre_all.push_back(p);
             std::string t = new_tmp("p");
-            // A global stays this argument's until the line is out, whatever a
-            // later argument assigns.
             bool kept = false;
             for (size_t aj = ai + 1; aj < args.size() && !kept; aj++)
                 kept = global_read(*a) && runs_code(*args[aj]);
@@ -10410,6 +9748,8 @@ V Emitter::ex_call(const Expr &e) {
     };
     if (name == "proc_run" && args.size() == 3)
         return borrow_builtin("vproc_run_to", args);
+    if (name == "https_request_raw" && args.size() == 5)
+        return borrow_builtin("vhttps_request_raw_to", args);
     if (auto bc = BORROW_CALLS.find(name); bc != BORROW_CALLS.end()) {
         need_arity(args, bc->second.second, name);
         return borrow_builtin(bc->second.first, args);
@@ -10462,8 +9802,7 @@ V Emitter::ex_call(const Expr &e) {
         name == "slice_set" || name == "str_from_ptr" || name == "slice_of_struct" ||
         name == "slice_struct_of")
         return ex_slice(name, args);
-    if (name == "lib_open" || name == "lib_sym" || name == "lib_close" || name == "call")
-        return ex_plugin(name, args);
+    if (is_plugin_call(name)) return ex_plugin(name, args);
     if (name == "ptr_offset") {
         need_arity(args, 2, name);
         V a = ex(*args[0]), b = ex(*args[1]);
@@ -10568,8 +9907,6 @@ V Emitter::ex_call(const Expr &e) {
     if (name.find('.') != std::string::npos) return ex_dotted(name, args);
     if (args.empty() && !name.empty() && name[0] >= 'A' && name[0] <= 'Z' &&
         (sym.count(name) || (cap && cap->second.count(name)))) {
-        // Bare uppercase identifiers parse as zero-arg calls; resolve to local
-        // or captured bindings when one is in scope.
         ExprP var = mk_var(name);
         return ex(*var);
     }
@@ -10785,8 +10122,7 @@ V Emitter::ex_call(const Expr &e) {
     }
     throw EmitError("unresolved call " + name);
 }
-
-}  // namespace
+}
 
 std::string emit_program(const std::vector<StmtP> &prog, const std::string &base_, int opt,
                          std::vector<ir::Proof> *proofs, const std::string &target,
@@ -10818,5 +10154,4 @@ std::vector<std::string> extern_libs(const std::vector<StmtP> &prog) {
         if (!e.lib.empty()) libs.insert(e.lib);
     return std::vector<std::string>(libs.begin(), libs.end());
 }
-
-}  // namespace codegen
+}

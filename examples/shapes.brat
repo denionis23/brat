@@ -1,0 +1,32 @@
+struct Rect { w: i64, h: i64 }
+
+enum Shape { Box(r), Circle(radius: i64), Dot }
+
+trait Describe { fn describe(self) -> str }
+
+impl Rect {
+  fn square(side: i64) { return Rect { w: side, h: side } }
+  fn area(self) -> i64 { return self.w * self.h }
+}
+
+impl Describe for Rect {
+  fn describe(self) -> str { return "{self.w}x{self.h}" }
+}
+
+fn area(s) -> i64 {
+  return match s {
+    Box(r) => r.area(),
+    Circle(radius) => 3 * radius * radius,
+    Dot => 0,
+  }
+}
+
+fn main() -> i64 {
+  let room = Rect { w: 4, h: 3 }
+  print(room.describe(), room.area())
+  let shapes = [Box(room), Box(Rect.square(5)), Circle(2), Dot]
+  for s in shapes {
+    print(tagof(s), area(s))
+  }
+  return 0
+}

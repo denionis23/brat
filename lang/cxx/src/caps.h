@@ -1,8 +1,3 @@
-// Intraprocedural capability lattice (none < read < moved < write < top).
-//
-// Tracks per-place capabilities across control-flow branches so branch-sensitive
-// move/borrow conflicts that a purely lexical live-view list misses are caught,
-// reporting the losing branch state when two paths disagree.
 #pragma once
 
 #include <map>

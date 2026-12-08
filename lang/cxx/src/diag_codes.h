@@ -1,4 +1,3 @@
-// Diagnostic code catalog and message classifier.
 #pragma once
 
 #include <string>

@@ -1,0 +1,35 @@
+import std.json
+
+fn rejects(s: str) -> bool {
+  return is_err(json.parse(s))
+}
+
+fn main() -> i64 {
+  let v = unwrap(json.parse("{\"b\": 1, \"a\": [true, null, 1.5, \"x\"], \"é\": {}}"))
+  assert(json.stringify(v) == "{\"a\":[true,null,1.5,\"x\"],\"b\":1,\"é\":{}}")
+  assert(json.parse("\"\\ud83d\\ude00\"") == Ok("😀"))
+  assert(json.parse("-0") == Ok(0))
+  assert(json.parse(" [1 , 2] ") == Ok([1, 2]))
+  assert(json.parse("{\"k\": 1, \"k\": 2}") == Ok({"k": 2}))
+
+  assert(rejects(""))
+  assert(rejects("[1,]"))
+  assert(rejects("{\"a\":1,}"))
+  assert(rejects("01"))
+  assert(rejects("1."))
+  assert(rejects("+1"))
+  assert(rejects("NaN"))
+  assert(rejects("'a'"))
+  assert(rejects("[1] x"))
+  assert(rejects("\"a\tb\""))
+  assert(rejects("\"\\x\""))
+  assert(rejects("1e400"))
+  assert(rejects("9223372036854775808"))
+  assert(rejects("\"\\ud800\""))
+  assert(rejects("\"\\u0000\""))
+
+  assert(!rejects("[".repeat(2000) + "]".repeat(2000)))
+  assert(rejects("[".repeat(2001) + "]".repeat(2001)))
+  assert(json.parse("-9223372036854775808") == Ok(-9223372036854775808))
+  return 0
+}

@@ -11,7 +11,6 @@
 #include <vector>
 
 namespace native_ffi {
-
 inline std::string trim_c_ws(std::string_view s) {
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.front()))) s.remove_prefix(1);
     while (!s.empty() && std::isspace(static_cast<unsigned char>(s.back()))) s.remove_suffix(1);
@@ -33,14 +32,22 @@ inline bool is_valid_c_ident(std::string_view s) {
     return true;
 }
 
+struct CallSig {
+    std::string ret;
+    std::vector<std::string> params;
+};
+
+std::string norm_slot(std::string_view raw, bool strip_cb = false);
+std::vector<std::string> split_slots(std::string_view text, bool strip_cb = false);
+std::optional<CallSig> parse_call_sig(std::string_view text, bool strip_cb = false);
 std::vector<std::string> c_ident_words(std::string_view s);
 bool spelled_plain_char(std::string_view ctype);
 bool is_valid_brat_ffi_ident(std::string_view name, bool reject_c_kw = false);
 std::string find_tool_in_path(std::string_view bin);
 
 struct TargetModel {
-    std::string triple;      // empty means host
-    std::string model;       // "lp64", "llp64", "ilp32"
+    std::string triple;
+    std::string model;
     int ptr = 8;
     int lng = 8;
     int wide_align = 8;
@@ -55,7 +62,7 @@ struct RecordLayout {
 };
 
 struct CBitfield {
-    std::string name;  // empty for unnamed padding bitfield
+    std::string name;
     std::string ctype;
     std::string width;
 };
@@ -95,12 +102,12 @@ struct CDecl {
 };
 
 struct ResolvedCType {
-    std::string kind;        // e.g. "i32", "ptr", "str", "struct", "fn", "array", "typedef", "none"
-    std::string extra;       // pointee/struct/fn-sig
-    std::string arr_elem_k;  // when kind == "array"
+    std::string kind;
+    std::string extra;
+    std::string arr_elem_k;
     std::string arr_elem_e;
     int64_t arr_count = 0;
-    bool opaque = false;     // exactly `void *`, the only C type BRAT's plain `ptr` stands for in a callback
+    bool opaque = false;
 };
 
 bool read_header_inlined(const std::string &path, std::string &out, std::string &err);
@@ -168,5 +175,4 @@ std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
 std::string bindgen_rust_source(std::string_view src,
                                 std::string_view path,
                                 const TargetModel &tm = make_target_model(""));
-
-}  // namespace native_ffi
+}

@@ -1,0 +1,24 @@
+fn first<T>(v: vec[T]) -> T {
+  return v[0]
+}
+fn pick<T>(o: Option[T], d: T) -> T {
+  match o {
+    Some(x) => { return x }
+    None => { return d }
+  }
+}
+fn same<T>(a: T, b: T) -> bool {
+  return a == b
+}
+fn main() -> i64 {
+  let n: i64 = first([7, 8])
+  let s: str = first(["a", "b"])
+  let k: i64 = pick(Some(3), 4)
+  let z: str = pick(None, "z")
+  let dynamic = same(first([1]), 1)
+  print(n + k)
+  print(s)
+  print(z)
+  print(dynamic)
+  return 0
+}

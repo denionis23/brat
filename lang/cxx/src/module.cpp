@@ -1,9 +1,3 @@
-// Module loader, symbol mangler, and whole-program flattener.
-//
-// Two views of one program come out of here. `files` is what the checker wants --
-// every file on its own, unmangled, with its own source. `flat` is what the
-// emitter wants: the root's body with every `import` spliced in place and every
-// name qualified, so two modules can define `helper` without colliding.
 #include "module.h"
 
 #include <algorithm>
@@ -23,7 +17,6 @@
 namespace fs = std::filesystem;
 
 namespace {
-
 fs::path g_stdlib_override;
 
 fs::path probe_stdlib_near(const fs::path &raw_exe) {
@@ -84,7 +77,7 @@ bool confined(const fs::path &base, const fs::path &path) {
     auto b = base.begin();
     auto p = path.begin();
     for (; b != base.end(); ++b, ++p) {
-        if (b->empty()) continue;                  // trailing separator
+        if (b->empty()) continue;
         if (p == path.end() || *b != *p) return false;
     }
     return true;
@@ -98,7 +91,6 @@ std::string read_all(const fs::path &p) {
     return ss.str();
 }
 
-// `a.b` -> {"a", "b"}; anything that could climb out is rejected first.
 std::vector<std::string> split_name(const std::string &name) {
     std::vector<std::string> parts;
     std::string cur;
@@ -137,7 +129,6 @@ std::string module_namespace(const fs::path &base, const fs::path &path) {
     return out;
 }
 
-// Dotted name of a var/field chain, or nothing when `e` computes a value.
 std::optional<std::string> name_path(const Expr *e) {
     if (!e) return std::nullopt;
     if (e->k == EK::Var) return e->a;
@@ -154,15 +145,12 @@ const Stmt *inner(const Stmt &s) {
     return &s;
 }
 
-// The name a top-level statement binds, or null: `_` binds nothing and an `@`
-// name is the parser's own temporary.
 const std::string *top_binding(const Stmt &s) {
     const Stmt *b = inner(s);
     if ((b->k != SK::Let && b->k != SK::LetTmp) || b->a == "_" || b->a[0] == '@') return nullptr;
     return &b->a;
 }
 
-// The modules that export each `pub const`, by index into `files`.
 std::map<std::string, std::vector<size_t>> pub_const_owners(const ModuleSet &set) {
     std::map<std::string, std::vector<size_t>> out;
     for (size_t i = 0; i < set.files.size(); i++) {
@@ -176,9 +164,6 @@ std::map<std::string, std::vector<size_t>> pub_const_owners(const ModuleSet &set
     return out;
 }
 
-// Renames the private types of one file wherever the file names them: in a
-// declaration, a literal, a pattern, an `impl` and inside an annotation such as
-// `vec[Node]`.
 struct TypeRename {
     const std::map<std::string, std::string> &to;
 
@@ -254,7 +239,6 @@ std::string fn_ret(const FnDecl &f) {
     return "none";
 }
 
-
 std::vector<std::string> enum_variant_specs(const Stmt &en) {
     std::vector<std::string> vspecs;
     for (const auto &v : en.variants) {
@@ -275,8 +259,6 @@ std::vector<std::string> enum_variant_specs(const Stmt &en) {
     return vspecs;
 }
 
-// Each `fn name(params) -> type` line is parsed with a body appended, so the
-// signature syntax is the same one an implementation uses.
 ModuleInterface parse_interface(const fs::path &path) {
     ModuleInterface sigs;
     std::string src = read_all(path);
@@ -373,7 +355,6 @@ ModuleInterface parse_interface(const fs::path &path) {
     return sigs;
 }
 
-
 struct Loader {
     fs::path base;
     fs::path std_base;
@@ -387,19 +368,18 @@ struct Loader {
                (!vendor_base.empty() && confined(vendor_base, path));
     }
 
-    size_t visit(const fs::path &raw, bool root, const std::string &import_name,
-                 const std::string *root_source = nullptr) {
+    size_t visit(const fs::path &raw, bool root, const std::string &import_name) {
         fs::path path = fs::weakly_canonical(raw);
         std::string key = path.string();
         auto seen = by_path.find(key);
         if (seen != by_path.end()) return seen->second;
-        if (!is_allowed(path) || (!(root && root_source) && !fs::is_regular_file(path))) {
+        if (!is_allowed(path) || !fs::is_regular_file(path)) {
             if (root) throw std::runtime_error("cannot read " + key);
             throw ModuleError("no module " + import_name);
         }
         SourceFile f;
         f.path = key;
-        f.src = root && root_source ? *root_source : read_all(path);
+        f.src = read_all(path);
         try {
             ParseOut parsed = parse(f.src);
             f.body = std::move(parsed.body);
@@ -424,10 +404,6 @@ struct Loader {
         return idx;
     }
 
-    // A module's top-level statements run where it is first imported. Modules
-    // that only declare things may import each other freely. When two modules
-    // of one cycle both run statements, the one imported first would run before
-    // the other had bound its names, so that program is refused.
     void refuse_stateful_cycles() const {
         const size_t n = set.files.size();
         std::vector<int> first_stmt(n, 0);
@@ -442,7 +418,6 @@ struct Loader {
                 break;
             }
         }
-        // Tarjan: `low[v]` is the earliest file on the stack that `v` reaches.
         std::vector<int> index(n, -1), low(n, 0);
         std::vector<bool> on_stack(n, false);
         std::vector<size_t> stack;
@@ -552,7 +527,6 @@ struct Loader {
     }
 };
 
-
 struct Mangler {
     explicit Mangler(ModuleSet &s) : set(s) {}
 
@@ -561,16 +535,9 @@ struct Mangler {
     std::map<std::string, std::pair<size_t, std::string>> private_names;
     std::map<std::string, std::vector<std::optional<std::string>>> callback_params;
     std::map<std::string, std::vector<size_t>> const_owners;
-    // A type of the program file or an exported one has its bare name in the
-    // whole program: name -> the file that declares it.
     std::map<std::string, size_t> shared_types;
-    // The name the mangled program gives a declaration, per kind, with the file
-    // and the source name it stands for.
     std::map<std::string, std::pair<size_t, std::string>> flat_names;
 
-    // Mangled names are built from module and source names with `__` between
-    // them, so two different declarations can spell the same one: `tick` of
-    // module `s.c` and a function the program itself calls `s__c__tick`.
     void claim(const char *kind, const std::string &flat, size_t cur, const std::string &source) {
         auto [it, fresh] = flat_names.try_emplace(std::string(kind) + " " + flat, cur, source);
         if (fresh || (it->second.first == cur && it->second.second == source)) return;
@@ -600,8 +567,6 @@ struct Mangler {
         claim("type", name, cur, name);
     }
 
-    // A variant is a tag of the whole program, whatever enum it is declared
-    // in: `Busy(job)` and `Busy(who, n)` cannot both be built.
     std::map<std::string, std::pair<size_t, size_t>> variant_arity;
     void declare_variants(const Stmt &en, size_t cur) {
         for (const auto &v : en.variants) {
@@ -614,8 +579,6 @@ struct Mangler {
         }
     }
 
-    // A literal or a pattern of a type that only another module has, and keeps
-    // to itself.
     void refuse_private_type(const std::string &name, size_t cur) {
         if (set.files[cur].types.count(name) || shared_types.count(name)) return;
         for (size_t i = 0; i < set.files.size(); i++) {
@@ -625,8 +588,6 @@ struct Mangler {
         }
     }
 
-    // A bare name that two modules export as a `pub const` and nothing in
-    // scope binds has no one meaning here.
     void check_const(const std::string &name, size_t cur) {
         auto it = const_owners.find(name);
         if (it == const_owners.end() || it->second.size() < 2 || binds(cur, name)) return;
@@ -635,12 +596,6 @@ struct Mangler {
                           set.files[it->second[1]].path);
     }
 
-    // The variables in scope where the walk stands, one map per open block,
-    // under the top-level bindings of the file, which every function sees. A
-    // local with the name of a function shadows it: the checkers already read
-    // it that way, and the emitter resolves a call by the function's name, so
-    // such a local is renamed here, at its binding and at every use in scope.
-    // The map holds the name each local has in the mangled program.
     std::vector<std::map<std::string, std::string>> scopes;
     std::map<size_t, std::set<std::string>> top_names;
     std::map<size_t, std::set<std::string>> taken;
@@ -691,8 +646,6 @@ struct Mangler {
         if (s.els) names_in(*s.els, out);
     }
 
-    // Puts `name` in the innermost scope. When it is the name of a function
-    // this file can call, the binding gets a name nothing in the file uses.
     void bind(std::string &name) {
         SourceFile &f = set.files[walking];
         std::string to = name;
@@ -715,9 +668,6 @@ struct Mangler {
         explicit Scope(Scopes &s) : scopes(s) { scopes.emplace_back(); }
         ~Scope() { scopes.pop_back(); }
     };
-    // Sets the open scopes aside for the body of a named fn and puts them back
-    // on the way out, also when the body is refused with an exception: the
-    // scopes opened around it are still to be closed then.
     struct NoScopes {
         Scopes &scopes;
         Scopes outer;
@@ -725,7 +675,6 @@ struct Mangler {
         ~NoScopes() { outer.swap(scopes); }
     };
 
-    // The one module of `cur`'s imports that a qualifier names.
     std::optional<size_t> imported_module(const std::string &qualifier, size_t cur) {
         std::vector<size_t> targets;
         for (const auto &[imported, target] : set.files[cur].imports) {
@@ -743,10 +692,6 @@ struct Mangler {
         return targets[0];
     }
 
-    // `std.jsno.parse(x)` and `std.parse(x)` with `import std.json`: `std` is no
-    // variable, it is where the imports of this file begin, and no import has
-    // that name. It used to pass every check and fail in the C compiler
-    // (`'b_std' undeclared`).
     void refuse_unimported(const std::string &path, size_t cur) {
         const std::string root = path.substr(0, path.find('.'));
         if (binds(cur, root) || set.files[cur].functions.count(root) || const_owners.count(root)) return;
@@ -763,9 +708,6 @@ struct Mangler {
         throw ModuleError("module `" + path + "` is not imported");
     }
 
-    // `mod.NAME` and `mod.f` in value position: an exported constant or a
-    // function of the module. The constant keeps its bare name for the checker
-    // and carries the module in `b`, which `flatten` folds into the name.
     bool resolve_qualified_value(Expr &e, const std::string &qualifier, size_t cur) {
         const std::string head = qualifier.substr(0, qualifier.find('.'));
         if (binds(cur, head) || const_owners.count(head)) return false;
@@ -801,8 +743,6 @@ struct Mangler {
         return true;
     }
 
-    // A bare name in value position that the file binds nowhere is a function:
-    // the file's own, or the one a module exports.
     void resolve_fn_value(Expr &e, size_t cur) {
         if (binds(cur, e.a) || const_owners.count(e.a)) return;
         auto own = set.files[cur].functions.find(e.a);
@@ -922,7 +862,6 @@ struct Mangler {
         return name;
     }
 
-
     void resolve_callback_args(std::vector<ExprP> &args, const std::string &original,
                                const std::string &resolved, size_t cur) {
         auto local = set.files[cur].callback_params.find(original);
@@ -988,8 +927,6 @@ struct Mangler {
                 const std::string original = *path + "." + e->b;
                 auto name = resolve_qualified(original, cur);
                 if (name) {
-                    // `mod.f(x)` becomes `call mod.f [x]`: the receiver is the
-                    // module qualifier, not a value.
                     e->k = EK::Call;
                     e->a = *name;
                     e->b.clear();
@@ -1035,8 +972,6 @@ struct Mangler {
             if (p.def) p.def = walk_expr(std::move(p.def), cur);
         }
         if (s.k == SK::Fn || s.k == SK::ExportFn || s.k == SK::Impl) {
-            // A named fn sees its parameters and the top level, not the locals
-            // of a function it is declared in.
             NoScopes top(scopes);
             for (auto &f : s.fns) walk_fn(f, cur);
         } else {
@@ -1045,8 +980,6 @@ struct Mangler {
         if (s.k == SK::Set) {
             if (const std::string *mine = local(s.a)) s.a = *mine;
         }
-        // A `let` is in scope after its initializer; a loop variable and a
-        // `catch` name are in scope in the blocks of their statement.
         if ((s.k == SK::Let || s.k == SK::LetTmp) && !scopes.empty()) bind(s.a);
         Scope own(scopes);
         if (s.k == SK::ForRange || s.k == SK::ForIter) bind(s.a);
@@ -1067,7 +1000,6 @@ struct Mangler {
         auto it = set.files[cur].functions.find(original);
         if (it != set.files[cur].functions.end()) fn->fns[0].name = it->second;
     }
-
 
     void check_interface(size_t cur,
                          const std::vector<std::pair<std::string, std::pair<std::vector<std::string>,
@@ -1184,15 +1116,12 @@ struct Mangler {
         }
     }
 
-    // A module's re-exports may name another module's re-exports, so a module is
-    // resolved after the ones it imports: `facade -> mid -> base` is three levels
-    // and one pass in load order reached `mid` too late.
     std::set<size_t> resolved;
     void resolve_module(size_t cur, std::vector<size_t> stack) {
         if (resolved.count(cur)) return;
         resolved.insert(cur);
         for (size_t s : stack)
-            if (s == cur) return;   // an import cycle of re-exports
+            if (s == cur) return;
         stack.push_back(cur);
         for (const auto &kv : set.files[cur].imports) resolve_module(kv.second, stack);
         resolve_uses(cur);
@@ -1291,8 +1220,7 @@ struct Mangler {
         }
     }
 };
-
-}  // namespace
+}
 
 ModuleInterface read_interface(const std::string &path) {
     return parse_interface(fs::path(path));
@@ -1312,18 +1240,6 @@ ModuleSet load_modules(const std::string &path) {
     l.std_base = stdlib_root();
     l.vendor_base = vendor_root(l.base);
     l.visit(abs, true, "");
-    l.refuse_stateful_cycles();
-    return std::move(l.set);
-}
-
-ModuleSet load_modules(const std::string &path, const std::string &root_source) {
-    fs::path abs = fs::weakly_canonical(fs::absolute(path));
-    Loader l;
-    l.base = abs.parent_path();
-    if (l.base.empty()) l.base = ".";
-    l.std_base = stdlib_root();
-    l.vendor_base = vendor_root(l.base);
-    l.visit(abs, true, "", &root_source);
     l.refuse_stateful_cycles();
     return std::move(l.set);
 }
@@ -1450,17 +1366,6 @@ void flatten(ModuleSet &set, bool prune_imports) {
             if (s->els) stmt(s->els.get());
         }
     };
-    // A top-level `let` or `const` of an imported module is the module's own:
-    // the checker refuses another file that names one, unless it is a
-    // `pub const`. In the flat program all of them would be one namespace, so
-    // each takes its module as a suffix, and a file that reads another
-    // module's `pub const` reads it under that name. Every use of the name in
-    // the file is renamed, a local that shadows it included, which keeps what
-    // each one refers to. A call is renamed as well, since a bare uppercase
-    // name parses as one and a closure is called by its binding, but not the
-    // call of a builtin, which wins over a binding of its name. The suffix
-    // leaves the first letter alone: the emitter tells that uppercase name by
-    // it.
     struct Rebind {
         std::map<std::string, std::string> to;
 
@@ -1504,8 +1409,6 @@ void flatten(ModuleSet &set, bool prune_imports) {
     const std::map<std::string, std::vector<size_t>> pub_consts = pub_const_owners(set);
     std::set<std::string> expanded;
     std::vector<StmtP> flat;
-    // A module's statements land where its `import` sits in the importer, not
-    // at the end: spliced depth first, each module once.
     struct Walk {
         ModuleSet &set;
         std::set<std::string> &expanded;
@@ -1525,8 +1428,6 @@ void flatten(ModuleSet &set, bool prune_imports) {
             for (const auto &sp : set.files[idx].body) {
                 if (const std::string *nm = top_binding(*sp)) mine.insert(*nm);
             }
-            // With two owners the name is not read here: `mangle_modules`
-            // refused the file otherwise.
             for (const auto &[nm, owners] : pub_consts) {
                 if (owners.size() == 1 && !mine.count(nm))
                     own.to[nm] = nm + "__" + *set.files[owners[0]].ns;
@@ -1558,8 +1459,6 @@ void flatten(ModuleSet &set, bool prune_imports) {
     } walk{set, expanded, flat, do_prune, live_fns, pub_consts};
     walk.go(0);
     set.flat = std::move(flat);
-    // A call of a fn that can raise, written as a statement of a `try` body,
-    // is that call with `?`: the `Err` it returns goes to the `catch`.
     std::set<std::string> raisers;
     for (const auto &sp : set.flat) {
         const Stmt *s = inner(*sp);

@@ -1,4 +1,3 @@
-// Native `deps` and `api` commands.
 #include "cli_tools.h"
 
 #include <algorithm>
@@ -35,7 +34,6 @@
 #include "parser.h"
 
 namespace {
-
 std::string json_quote(std::string_view value) {
     std::string out;
     json_wire::JsonWriter::write_escaped_string(out, value);
@@ -521,8 +519,7 @@ void print_load_error(const char *command, const std::string &path, const std::e
     const std::string message = load_error_message(path, error);
     std::fprintf(stderr, "brat %s: %s\n", command, message.c_str());
 }
-
-}  // namespace
+}
 
 int cmd_deps(int argc, char **argv) {
     bool want_json = false;

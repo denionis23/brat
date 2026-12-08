@@ -1,4 +1,3 @@
-// Package manager and lockfile verification (`brat pkg`).
 
 #include <algorithm>
 #include <array>
@@ -39,6 +38,7 @@
 #endif
 #endif
 
+#include "ascii.h"
 #include "ast.h"
 #include "borrow.h"
 #include "check.h"
@@ -57,28 +57,6 @@
 #include "pkg_io.h"
 #include "version.h"
 
-static bool native_lower_hex_sha(std::string_view value) {
-    if (value.size() != 64) return false;
-    for (char c : value)
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
-    return true;
-}
-
-static bool native_archive_name(std::string_view value) {
-    if (value.empty() || value.size() > 64 || value.front() < 'A' ||
-        (value.front() > 'Z' && value.front() < 'a') || value.front() > 'z') return false;
-    for (char c : value)
-        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-              (c >= '0' && c <= '9') || c == '_')) return false;
-    std::string low(value);
-    std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    if (low == "con" || low == "prn" || low == "aux" || low == "nul" || low == "std") return false;
-    return !(low.size() == 4 && (low.rfind("com", 0) == 0 || low.rfind("lpt", 0) == 0) &&
-             low[3] >= '1' && low[3] <= '9');
-}
-
 static bool native_pkg_name(std::string_view value) {
     const size_t slash = value.find('/');
     if (slash == std::string_view::npos || value.find('/', slash + 1) != std::string_view::npos)
@@ -90,13 +68,7 @@ static bool native_pkg_name(std::string_view value) {
         for (char c : part)
             if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
                   (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
-        std::string low(part);
-        std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
-        if (low == "con" || low == "prn" || low == "aux" || low == "nul") return false;
-        return !(low.size() == 4 && (low.rfind("com", 0) == 0 || low.rfind("lpt", 0) == 0) &&
-                 low[3] >= '1' && low[3] <= '9');
+        return !pkg_archive::is_win_device(ascii_lower(part));
     };
     return part_ok(value.substr(0, slash)) && part_ok(value.substr(slash + 1));
 }
@@ -206,62 +178,8 @@ static bool native_package_file(std::string_view value) {
     for (char c : value.substr(0, value.size() - 5))
         if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
               (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-')) return false;
-    std::string stem(value.substr(0, value.size() - 5));
-    const size_t dot = stem.find('.');
-    if (dot != std::string::npos) stem.resize(dot);
-    std::transform(stem.begin(), stem.end(), stem.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
-    if (stem == "con" || stem == "prn" || stem == "aux" || stem == "nul") return false;
-    return !(stem.size() == 4 && (stem.rfind("com", 0) == 0 || stem.rfind("lpt", 0) == 0) &&
-             stem[3] >= '1' && stem[3] <= '9');
-}
-
-static bool native_archive_relpath(std::string_view rel, std::string_view archive) {
-    if (rel.empty() || rel.size() > 256 || rel.front() == '/' || rel.back() == '/' ||
-        rel.find('\\') != std::string_view::npos || rel.find('\0') != std::string_view::npos)
-        return false;
-    std::vector<std::string_view> parts;
-    size_t at = 0;
-    while (at < rel.size()) {
-        const size_t slash = rel.find('/', at);
-        const size_t end = slash == std::string_view::npos ? rel.size() : slash;
-        if (end == at) return false;
-        parts.push_back(rel.substr(at, end - at));
-        if (slash == std::string_view::npos) break;
-        at = slash + 1;
-    }
-    if (parts.size() < 2 || parts.front() != archive) return false;
-    if (parts.size() == 2 && parts[1] == "brat.pkg.json") return true;
-    static constexpr std::string_view exts[] = {
-        ".bratbind", ".dylib", ".brat", ".bri", ".obj", ".lib", ".dll", ".so", ".a", ".o", ".c", ".h"};
-    std::string_view ext;
-    for (std::string_view candidate : exts) {
-        if (parts.back().size() > candidate.size() &&
-            parts.back().substr(parts.back().size() - candidate.size()) == candidate) {
-            ext = candidate;
-            break;
-        }
-    }
-    if (ext.empty()) return false;
-    for (size_t i = 1; i < parts.size(); ++i) {
-        std::string_view stem = parts[i];
-        if (i + 1 == parts.size()) stem = stem.substr(0, stem.size() - ext.size());
-        if (stem.empty() || stem.size() > 64 ||
-            !((stem.front() >= 'A' && stem.front() <= 'Z') ||
-              (stem.front() >= 'a' && stem.front() <= 'z'))) return false;
-        for (char c : stem)
-            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                  (c >= '0' && c <= '9') || c == '_')) return false;
-        std::string low(stem);
-        std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) {
-            return static_cast<char>(std::tolower(c));
-        });
-        if (low == "con" || low == "prn" || low == "aux" || low == "nul" ||
-            (low.size() == 4 && (low.rfind("com", 0) == 0 || low.rfind("lpt", 0) == 0) &&
-             low[3] >= '1' && low[3] <= '9')) return false;
-    }
-    return true;
+    const std::string_view stem = value.substr(0, std::min(value.size() - 5, value.find('.')));
+    return !pkg_archive::is_win_device(ascii_lower(stem));
 }
 
 static bool native_safe_url(std::string_view url) {
@@ -269,10 +187,7 @@ static bool native_safe_url(std::string_view url) {
     for (unsigned char c : url) if (c < 0x20 || c == 0x7f) return false;
     const size_t colon = url.find(':');
     if (colon == std::string_view::npos) return false;
-    std::string scheme(url.substr(0, colon));
-    std::transform(scheme.begin(), scheme.end(), scheme.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
+    const std::string scheme = ascii_lower(url.substr(0, colon));
     const std::string_view rest = url.substr(colon + 1);
     if (scheme == "http" || scheme == "https") {
         if (rest.substr(0, 2) != "//") return false;
@@ -308,14 +223,12 @@ static bool native_validate_lock(const json_wire::JsonTape &tape, std::string &e
         std::string label;
         if (is_archive) {
             if (!tape.is_string(archive_node) || tape.get(item, "file") != 0 ||
-                !native_archive_name(tape.str_view(archive_node))) {
+                !pkg_archive::valid_archive_name(tape.str_view(archive_node))) {
                 error = "lockfile entry has an unsafe archive package name";
                 return false;
             }
             const std::string archive(tape.str_view(archive_node));
-            std::string arc_key = archive;
-            std::transform(arc_key.begin(), arc_key.end(), arc_key.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const std::string arc_key = ascii_lower(archive);
             if (archives.contains(arc_key) || files.contains(arc_key + ".brat")) {
                 error = "lockfile has duplicate package " + archive;
                 return false;
@@ -335,17 +248,15 @@ static bool native_validate_lock(const json_wire::JsonTape &tape, std::string &e
                 }
                 const std::string rel(tape.str_view(key));
                 const std::string digest(tape.str_view(hash));
-                if (!native_archive_relpath(rel, archive)) {
+                if (!pkg_archive::valid_archive_relpath(rel, archive)) {
                     error = archive + " has an unsafe archive file path";
                     return false;
                 }
-                if (!native_lower_hex_sha(digest)) {
+                if (!pkg_archive::lower_hex_sha(digest)) {
                     error = archive + " has an invalid SHA-256 for " + rel;
                     return false;
                 }
-                std::string file_key = rel;
-                std::transform(file_key.begin(), file_key.end(), file_key.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                const std::string file_key = ascii_lower(rel);
                 if (!files.insert(file_key).second) {
                     error = "lockfile has duplicate package filename " + rel;
                     return false;
@@ -366,7 +277,7 @@ static bool native_validate_lock(const json_wire::JsonTape &tape, std::string &e
                     }
                     const std::string rel(tape.str_view(cs));
                     if (rel.size() < 3 || rel.substr(rel.size() - 2) != ".c" ||
-                        !native_archive_relpath(rel, archive) || tape.get(files_node, rel) == 0) {
+                        !pkg_archive::valid_archive_relpath(rel, archive) || tape.get(files_node, rel) == 0) {
                         error = archive + " lists untracked or non-.c source " + rel;
                         return false;
                     }
@@ -380,7 +291,7 @@ static bool native_validate_lock(const json_wire::JsonTape &tape, std::string &e
                 }
                 for (uint32_t dep = tape.at(dependencies).first_child; dep != 0;
                      dep = tape.at(dep).next_sibling) {
-                    if (!tape.is_string(dep) || !native_archive_name(tape.str_view(dep)) ||
+                    if (!tape.is_string(dep) || !pkg_archive::valid_archive_name(tape.str_view(dep)) ||
                         tape.str_view(dep) == archive) {
                         error = archive + " has invalid archive dependencies";
                         return false;
@@ -404,12 +315,8 @@ static bool native_validate_lock(const json_wire::JsonTape &tape, std::string &e
             }
             const std::string filename(tape.str_view(file_node));
             label = filename;
-            std::string file_key = filename;
-            std::transform(file_key.begin(), file_key.end(), file_key.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            std::string arc_key = filename.substr(0, filename.size() - 5);
-            std::transform(arc_key.begin(), arc_key.end(), arc_key.begin(),
-                           [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+            const std::string file_key = ascii_lower(filename);
+            const std::string arc_key = ascii_lower(filename.substr(0, filename.size() - 5));
             if (files.contains(file_key) || archives.contains(arc_key)) {
                 error = "lockfile has duplicate package filename " + filename;
                 return false;
@@ -425,9 +332,7 @@ static bool native_validate_lock(const json_wire::JsonTape &tape, std::string &e
                     error = filename + " has an invalid package identity";
                     return false;
                 }
-                std::string name_key(tape.str_view(name));
-                std::transform(name_key.begin(), name_key.end(), name_key.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                const std::string name_key = ascii_lower(tape.str_view(name));
                 if (!names.insert(name_key).second) {
                     error = "lockfile has duplicate package " + std::string(tape.str_view(name));
                     return false;
@@ -440,7 +345,7 @@ static bool native_validate_lock(const json_wire::JsonTape &tape, std::string &e
             return false;
         }
         const uint32_t sha = tape.get(item, "sha256");
-        if (!tape.is_string(sha) || !native_lower_hex_sha(tape.str_view(sha))) {
+        if (!tape.is_string(sha) || !pkg_archive::lower_hex_sha(tape.str_view(sha))) {
             error = label + " has no valid SHA-256";
             return false;
         }
@@ -539,7 +444,6 @@ static bool native_read_vendor_file(const std::filesystem::path &root,
     error = "invalid package path";
     return false;
 }
-
 
 static bool verify_archive_c_sources(const std::string &archive,
                                      const std::map<std::string, std::string> &archive_data,
@@ -701,344 +605,211 @@ static bool verify_archive_c_sources(const std::string &archive,
     return true;
 }
 
-static int native_pkg_verify(const std::string &target) {
-    const std::string proof_target = target.empty() ? host_default_triple() : target;
-    const std::filesystem::path lock_path = std::filesystem::current_path() / "brat.lock";
-    std::string lock_raw;
+static bool native_ensure_directory(const std::filesystem::path &path,
+                                    std::string &error) {
     std::error_code ec;
-    const auto lock_status = std::filesystem::symlink_status(lock_path, ec);
-    if (ec || lock_status.type() == std::filesystem::file_type::not_found) {
-        std::fprintf(stderr, "brat pkg: empty lock\n");
-        return 1;
+    auto status = std::filesystem::symlink_status(path, ec);
+    if (ec == std::errc::no_such_file_or_directory ||
+        (!ec && status.type() == std::filesystem::file_type::not_found)) {
+        ec.clear();
+        std::filesystem::create_directory(path, ec);
+        if (!ec) status = std::filesystem::symlink_status(path, ec);
     }
-    if (!std::filesystem::is_regular_file(lock_status)) {
-        std::fprintf(stderr, "brat pkg: cannot read %s: not a regular file\n", lock_path.string().c_str());
-        return 1;
+    if (ec || std::filesystem::is_symlink(status) || !std::filesystem::is_directory(status)) {
+        error = "not a real directory: " + path.string();
+        if (ec) error += ": " + ec.message();
+        return false;
     }
-    const uintmax_t lock_size = std::filesystem::file_size(lock_path, ec);
-    if (ec) {
-        std::fprintf(stderr, "brat pkg: cannot read %s: %s\n", lock_path.string().c_str(), ec.message().c_str());
-        return 1;
+    return true;
+}
+
+static bool native_verify_single(const json_wire::JsonTape &tape, uint32_t item,
+                                 const std::filesystem::path &vendor, std::string &error) {
+    const std::string filename(tape.str_view(tape.get(item, "file")));
+    std::string body, why;
+    if (!native_read_vendor_file(vendor, filename, body, why)) {
+        error = "verify " + filename + ": " + why;
+        return false;
     }
-    if (lock_size > 16u * 1024u * 1024u) {
-        std::fprintf(stderr, "brat pkg: %s exceeds 16 MiB\n", lock_path.string().c_str());
-        return 1;
+    if (sha256_hex(body) != tape.str_view(tape.get(item, "sha256"))) {
+        error = "HASH MISMATCH " + filename;
+        return false;
     }
-    if (!read_file(lock_path.string(), lock_raw)) {
-        std::fprintf(stderr, "brat pkg: cannot read %s\n", lock_path.string().c_str());
-        return 1;
+    return true;
+}
+
+static bool native_load_archive_files(const json_wire::JsonTape &tape, uint32_t files_node,
+                                      const std::filesystem::path &vendor,
+                                      std::map<std::string, std::string> &data,
+                                      std::string &error) {
+    for (uint32_t key = tape.at(files_node).first_child; key != 0;) {
+        const uint32_t hash = tape.at(key).next_sibling;
+        const std::string rel(tape.str_view(key));
+        std::string body, why;
+        if (!native_read_vendor_file(vendor, rel, body, why)) {
+            error = "verify " + rel + ": " + why;
+            return false;
+        }
+        if (sha256_hex(body) != tape.str_view(hash)) {
+            error = "HASH MISMATCH " + rel;
+            return false;
+        }
+        data.emplace(rel, std::move(body));
+        key = tape.at(hash).next_sibling;
     }
+    return true;
+}
+
+static bool native_verify_c_sources(const json_wire::JsonTape &tape, uint32_t item,
+                                    const std::string &archive,
+                                    const std::map<std::string, std::string> &data,
+                                    std::vector<std::string> &locked, std::string &error) {
+    const std::string who = "verify " + archive + ": ";
+    const std::string prefix = archive + "/";
+    const uint32_t listed = tape.get(item, "c_sources");
+    if (tape.is_array(listed))
+        for (uint32_t n = tape.at(listed).first_child; n != 0; n = tape.at(n).next_sibling)
+            locked.emplace_back(tape.str_view(n));
+
+    std::set<std::string> declared;
+    const auto manifest = data.find(prefix + "brat.pkg.json");
+    if (manifest != data.end()) {
+        json_wire::JsonTape mt;
+        if (!mt.parse(manifest->second) || !mt.is_object(mt.root())) {
+            error = who + "invalid brat.pkg.json";
+            return false;
+        }
+        const uint32_t sources = mt.get(mt.root(), "c_sources");
+        if (sources != 0 && !mt.is_null(sources)) {
+            if (!mt.is_array(sources)) {
+                error = who + "invalid c_sources manifest";
+                return false;
+            }
+            for (uint32_t n = mt.at(sources).first_child; n != 0; n = mt.at(n).next_sibling) {
+                if (!mt.is_string(n)) {
+                    error = who + "invalid c_sources manifest";
+                    return false;
+                }
+                std::string rel(mt.str_view(n));
+                if (rel.rfind(prefix, 0) == 0) rel.erase(0, prefix.size());
+                const std::string full = prefix + rel;
+                if (rel.size() < 3 || !rel.ends_with(".c") || !data.contains(full) ||
+                    !pkg_archive::valid_archive_relpath(full, archive)) {
+                    error = who + "invalid c_source " + rel;
+                    return false;
+                }
+                declared.insert(full);
+            }
+        }
+    }
+    if (declared != std::set<std::string>(locked.begin(), locked.end())) {
+        error = who + "c_sources lock does not match brat.pkg.json";
+        return false;
+    }
+    const bool has_proof = std::any_of(data.begin(), data.end(), [](const auto &entry) {
+        return entry.first.ends_with(".bratbind");
+    });
+    if (!locked.empty() && !has_proof) {
+        error = who + "c_sources without a .bratbind proof";
+        return false;
+    }
+    return true;
+}
+
+static bool native_verify_bindings(const std::map<std::string, std::string> &data,
+                                   const std::filesystem::path &vendor,
+                                   const std::string &proof_target, std::string &error) {
+    for (const auto &entry : data) {
+        if (!entry.first.ends_with(".bratbind")) continue;
+        const std::string module = entry.first.substr(0, entry.first.size() - 9) + ".brat";
+        if (!data.contains(module)) {
+            error = "verify " + entry.first + ": has no matching " + module + " in archive";
+            return false;
+        }
+    }
+    for (const auto &entry : data) {
+        if (!entry.first.ends_with(".brat")) continue;
+        ParseOut parsed;
+        try {
+            parsed = parse(entry.second);
+        } catch (const std::exception &e) {
+            error = "verify " + entry.first + ": " + e.what();
+            return false;
+        }
+        const std::string bind = entry.first.substr(0, entry.first.size() - 5) + ".bratbind";
+        const auto proof = data.find(bind);
+        if (proof == data.end()) {
+            if (has_extern_decls(parsed.body)) {
+                error = "verify " + entry.first + ": declares C externs without a " + bind + " proof";
+                return false;
+            }
+            continue;
+        }
+        SourceFile sf;
+        sf.path = (vendor / entry.first).string();
+        sf.src = entry.second;
+        sf.body = std::move(parsed.body);
+        sf.stray = std::move(parsed.stray);
+        if (!verify_bratbind_bytes(sf, proof_target, proof->second)) {
+            error = "verify " + bind + ": invalid or stale .bratbind proof";
+            return false;
+        }
+    }
+    return true;
+}
+
+static bool native_verify_archive(const json_wire::JsonTape &tape, uint32_t item,
+                                  const std::filesystem::path &vendor,
+                                  const std::string &target, std::string &error) {
+    const std::string archive(tape.str_view(tape.get(item, "archive")));
+    std::map<std::string, std::string> data;
+    std::vector<std::string> c_sources;
+    if (!native_load_archive_files(tape, tape.get(item, "files"), vendor, data, error) ||
+        !native_verify_c_sources(tape, item, archive, data, c_sources, error) ||
+        !native_verify_bindings(data, vendor, target.empty() ? host_default_triple() : target, error))
+        return false;
+    std::string why;
+    if (!c_sources.empty() && target.empty() &&
+        !verify_archive_c_sources(archive, data, c_sources, target, why)) {
+        error = "verify " + archive + ": " + why;
+        return false;
+    }
+    return true;
+}
+
+static int pkg_fail(const std::string &message) {
+    std::fprintf(stderr, "brat pkg: %s\n", message.c_str());
+    return 1;
+}
+
+static int native_pkg_verify(const std::string &target) {
+    std::string raw, error;
+    bool exists = false;
     json_wire::JsonTape tape;
-    if (!tape.parse(lock_raw)) {
-        std::fprintf(stderr, "brat pkg: %s is not valid JSON: %.*s\n",
-                     lock_path.string().c_str(), static_cast<int>(tape.error().size()), tape.error().data());
-        return 1;
-    }
-    std::string lock_validation_error;
-    if (!native_validate_lock(tape, lock_validation_error)) {
-        std::fprintf(stderr, "brat pkg: %s: %s\n", lock_path.string().c_str(), lock_validation_error.c_str());
-        return 1;
-    }
-    const uint32_t root_node = tape.root();
-    if (!tape.is_array(root_node)) {
-        std::fprintf(stderr, "brat pkg: %s: lockfile wants a JSON list\n", lock_path.string().c_str());
-        return 1;
-    }
-    if (tape.at(root_node).count == 0) {
+    if (!native_read_lock(raw, tape, exists, error))
+        return pkg_fail(error);
+    if (!exists || tape.at(tape.root()).count == 0) {
         std::fprintf(stderr, "brat pkg: empty lock\n");
         return 1;
     }
     const std::filesystem::path vendor = std::filesystem::current_path() / "vendor";
-    auto vendor_status = std::filesystem::symlink_status(vendor, ec);
-    if (ec || vendor_status.type() == std::filesystem::file_type::not_found) {
-        ec.clear();
-        if (!std::filesystem::create_directory(vendor, ec) && ec) {
-            std::fprintf(stderr, "brat pkg: verify failed: %s\n", ec.message().c_str());
-            return 1;
-        }
-        vendor_status = std::filesystem::symlink_status(vendor, ec);
-    }
-    if (ec || std::filesystem::is_symlink(vendor_status) || !std::filesystem::is_directory(vendor_status)) {
-        std::fprintf(stderr, "brat pkg: verify failed: vendor path is not a real directory\n");
+    if (!native_ensure_directory(vendor, error)) {
+        std::fprintf(stderr, "brat pkg: verify failed: %s\n", error.c_str());
         return 1;
     }
-    std::set<std::string> file_keys, archive_keys, name_keys;
     size_t verified = 0;
-    for (uint32_t item_node = tape.at(root_node).first_child; item_node != 0;
-         item_node = tape.at(item_node).next_sibling) {
-        if (!tape.is_object(item_node)) {
-            std::fprintf(stderr, "brat pkg: %s: lockfile entry must be an object\n", lock_path.string().c_str());
-            return 1;
-        }
-        const uint32_t archive_node = tape.get(item_node, "archive");
-        const bool is_archive = archive_node != 0 && !tape.is_null(archive_node);
-        std::string archive, filename;
-        std::string label;
-        if (is_archive) {
-            if (!tape.is_string(archive_node)) {
-                std::fprintf(stderr, "brat pkg: %s: lockfile entry has an unsafe archive package name\n", lock_path.string().c_str());
-                return 1;
-            }
-            archive.assign(tape.str_view(archive_node));
-            std::string low = archive;
-            std::transform(low.begin(), low.end(), low.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (tape.get(item_node, "file") != 0 || !native_archive_name(archive) ||
-                archive_keys.contains(low) || file_keys.contains(low + ".brat")) {
-                std::fprintf(stderr, "brat pkg: %s: lockfile entry has an unsafe archive package name\n", lock_path.string().c_str());
-                return 1;
-            }
-            archive_keys.insert(low);
-            label = archive;
-            const uint32_t files_node = tape.get(item_node, "files");
-            if (!tape.is_object(files_node) || tape.at(files_node).count == 0) {
-                std::fprintf(stderr, "brat pkg: %s has no valid file manifest\n", archive.c_str());
-                return 1;
-            }
-            std::map<std::string, std::string> archive_data;
-            for (uint32_t key_node = tape.at(files_node).first_child; key_node != 0;) {
-                const uint32_t hash_node = tape.at(key_node).next_sibling;
-                if (hash_node == 0 || !tape.is_string(key_node) || !tape.is_string(hash_node)) {
-                    std::fprintf(stderr, "brat pkg: %s has an invalid file manifest\n", archive.c_str());
-                    return 1;
-                }
-                const std::string rel(tape.str_view(key_node));
-                const std::string hash(tape.str_view(hash_node));
-                std::string rel_key = rel;
-                std::transform(rel_key.begin(), rel_key.end(), rel_key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (!native_archive_relpath(rel, archive)) {
-                    std::fprintf(stderr, "brat pkg: %s has an unsafe archive file path\n", archive.c_str());
-                    return 1;
-                }
-                if (!native_lower_hex_sha(hash)) {
-                    std::fprintf(stderr, "brat pkg: %s has an invalid SHA-256 for %s\n", archive.c_str(), rel.c_str());
-                    return 1;
-                }
-                if (!file_keys.insert(rel_key).second) {
-                    std::fprintf(stderr, "brat pkg: lockfile has duplicate package filename %s\n", rel.c_str());
-                    return 1;
-                }
-                std::string body, why;
-                if (!native_read_vendor_file(vendor, rel, body, why)) {
-                    std::fprintf(stderr, "brat pkg: verify %s: %s\n", rel.c_str(), why.c_str());
-                    return 1;
-                }
-                if (sha256_hex(body) != hash) {
-                    std::fprintf(stderr, "brat pkg: HASH MISMATCH %s\n", rel.c_str());
-                    return 1;
-                }
-                archive_data.emplace(rel, std::move(body));
-                key_node = tape.at(hash_node).next_sibling;
-            }
-            std::vector<std::string> archive_c_sources;
-            const uint32_t csrc_node = tape.get(item_node, "c_sources");
-            if (csrc_node != 0 && !tape.is_null(csrc_node)) {
-                if (!tape.is_array(csrc_node) || tape.at(csrc_node).count == 0) {
-                    std::fprintf(stderr, "brat pkg: %s has an invalid c_sources list\n", archive.c_str());
-                    return 1;
-                }
-                for (uint32_t cs_node = tape.at(csrc_node).first_child; cs_node != 0;
-                     cs_node = tape.at(cs_node).next_sibling) {
-                    if (!tape.is_string(cs_node)) {
-                        std::fprintf(stderr, "brat pkg: %s lists untracked or non-.c source\n", archive.c_str());
-                        return 1;
-                    }
-                    const std::string cs(tape.str_view(cs_node));
-                    const auto found = archive_data.find(cs);
-                    if (cs.size() < 3 || cs.substr(cs.size() - 2) != ".c" || found == archive_data.end()) {
-                        std::fprintf(stderr, "brat pkg: %s lists untracked or non-.c source %s\n", archive.c_str(), cs.c_str());
-                        return 1;
-                    }
-                    archive_c_sources.push_back(cs);
-                }
-            }
-            const std::string manifest_path = archive + "/brat.pkg.json";
-            const auto manifest_it = archive_data.find(manifest_path);
-            if (!archive_c_sources.empty() || manifest_it != archive_data.end()) {
-                json_wire::JsonTape manifest_tape;
-                if (manifest_it != archive_data.end() &&
-                    (!manifest_tape.parse(manifest_it->second) || !manifest_tape.is_object(manifest_tape.root()))) {
-                    std::fprintf(stderr, "brat pkg: verify %s: invalid brat.pkg.json\n", archive.c_str());
-                    return 1;
-                }
-                std::set<std::string> locked_sources(archive_c_sources.begin(), archive_c_sources.end());
-                std::set<std::string> manifest_sources;
-                uint32_t manifest_cs = 0;
-                if (manifest_it != archive_data.end())
-                    manifest_cs = manifest_tape.get(manifest_tape.root(), "c_sources");
-                if (manifest_cs != 0 && !manifest_tape.is_null(manifest_cs) &&
-                    !manifest_tape.is_array(manifest_cs)) {
-                    std::fprintf(stderr, "brat pkg: verify %s: invalid c_sources manifest\n", archive.c_str());
-                    return 1;
-                }
-                const std::string prefix = archive + "/";
-                if (manifest_tape.is_array(manifest_cs)) {
-                    for (uint32_t cs_node = manifest_tape.at(manifest_cs).first_child; cs_node != 0;
-                         cs_node = manifest_tape.at(cs_node).next_sibling) {
-                        if (!manifest_tape.is_string(cs_node)) {
-                            std::fprintf(stderr, "brat pkg: verify %s: invalid c_sources manifest\n", archive.c_str());
-                            return 1;
-                        }
-                        std::string rel(manifest_tape.str_view(cs_node));
-                        if (rel.rfind(prefix, 0) == 0) rel.erase(0, prefix.size());
-                        const std::string full = prefix + rel;
-                        if (!native_archive_relpath(full, archive) || rel.size() < 3 ||
-                            rel.substr(rel.size() - 2) != ".c" || !archive_data.contains(full)) {
-                            std::fprintf(stderr, "brat pkg: verify %s: invalid c_source %s\n",
-                                         archive.c_str(), rel.c_str());
-                            return 1;
-                        }
-                        manifest_sources.insert(full);
-                    }
-                }
-                if (manifest_sources != locked_sources) {
-                    std::fprintf(stderr, "brat pkg: verify %s: c_sources lock does not match brat.pkg.json\n",
-                                 archive.c_str());
-                    return 1;
-                }
-                if (!archive_c_sources.empty()) {
-                    bool has_bind = false;
-                    for (const auto &entry : archive_data)
-                        if (entry.first.size() >= 9 && entry.first.substr(entry.first.size() - 9) == ".bratbind")
-                            has_bind = true;
-                    if (!has_bind) {
-                        std::fprintf(stderr, "brat pkg: verify %s: c_sources without a .bratbind proof\n",
-                                     archive.c_str());
-                        return 1;
-                    }
-                }
-            }
-            const uint32_t deps_node = tape.get(item_node, "dependencies");
-            if (deps_node != 0 && !tape.is_null(deps_node)) {
-                if (!tape.is_array(deps_node)) {
-                    std::fprintf(stderr, "brat pkg: %s has invalid archive dependencies\n", archive.c_str());
-                    return 1;
-                }
-                for (uint32_t dep = tape.at(deps_node).first_child; dep != 0; dep = tape.at(dep).next_sibling) {
-                    if (!tape.is_string(dep) || !native_archive_name(tape.str_view(dep)) || tape.str_view(dep) == archive) {
-                        std::fprintf(stderr, "brat pkg: %s has invalid archive dependencies\n", archive.c_str());
-                        return 1;
-                    }
-                }
-            }
-            const uint32_t ver_node = tape.get(item_node, "version");
-            if (ver_node != 0 && !tape.is_null(ver_node)) {
-                const std::string ver(tape.str_view(ver_node));
-                if (!tape.is_string(ver_node) || ver.empty() || ver.size() > 64 ||
-                    std::any_of(ver.begin(), ver.end(), [](unsigned char c) { return c < 33; })) {
-                    std::fprintf(stderr, "brat pkg: %s has an invalid archive version\n", archive.c_str());
-                    return 1;
-                }
-            }
-            for (const auto &entry : archive_data) {
-                if (entry.first.size() < 9 || entry.first.substr(entry.first.size() - 9) != ".bratbind") continue;
-                const std::string module = entry.first.substr(0, entry.first.size() - 9) + ".brat";
-                if (archive_data.find(module) == archive_data.end()) {
-                    std::fprintf(stderr, "brat pkg: verify %s: has no matching %s in archive\n",
-                                 entry.first.c_str(), module.c_str());
-                    return 1;
-                }
-            }
-            for (const auto &entry : archive_data) {
-                if (entry.first.size() < 5 || entry.first.substr(entry.first.size() - 5) != ".brat") continue;
-                ParseOut parsed;
-                try { parsed = parse(entry.second); }
-                catch (const std::exception &e) {
-                    std::fprintf(stderr, "brat pkg: verify %s: %s\n", entry.first.c_str(), e.what());
-                    return 1;
-                }
-                const std::string bind = entry.first.substr(0, entry.first.size() - 5) + ".bratbind";
-                const bool has_bind = archive_data.find(bind) != archive_data.end();
-                if (has_extern_decls(parsed.body) && !has_bind) {
-                    std::fprintf(stderr, "brat pkg: verify %s: declares C externs without a %s proof\n",
-                                 entry.first.c_str(), bind.c_str());
-                    return 1;
-                }
-                if (has_bind) {
-                    SourceFile sf;
-                    sf.path = (vendor / entry.first).string();
-                    sf.src = entry.second;
-                    sf.body = std::move(parsed.body);
-                    sf.stray = std::move(parsed.stray);
-                    const auto bind_data = archive_data.find(bind);
-                    if (bind_data == archive_data.end() ||
-                        !verify_bratbind_bytes(sf, proof_target, bind_data->second)) {
-                        std::fprintf(stderr, "brat pkg: verify %s: invalid or stale .bratbind proof\n", bind.c_str());
-                        return 1;
-                    }
-                }
-            }
-            if (!archive_c_sources.empty() && target.empty()) {
-                std::string why;
-                if (!verify_archive_c_sources(archive, archive_data, archive_c_sources, target, why)) {
-                    std::fprintf(stderr, "brat pkg: verify %s: %s\n", archive.c_str(), why.c_str());
-                    return 1;
-                }
-            }
-        } else {
-            const uint32_t file_node = tape.get(item_node, "file");
-            const uint32_t sha_node = tape.get(item_node, "sha256");
-            if (!tape.is_string(file_node) || !native_package_file(tape.str_view(file_node))) {
-                std::fprintf(stderr, "brat pkg: %s: lockfile entry has an unsafe package filename\n", lock_path.string().c_str());
-                return 1;
-            }
-            filename.assign(tape.str_view(file_node));
-            label = filename;
-            std::string file_key = filename;
-            std::transform(file_key.begin(), file_key.end(), file_key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            std::string arc_key = filename.substr(0, filename.size() - 5);
-            std::transform(arc_key.begin(), arc_key.end(), arc_key.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-            if (file_keys.contains(file_key) || archive_keys.contains(arc_key)) {
-                std::fprintf(stderr, "brat pkg: lockfile has duplicate package filename %s\n", filename.c_str());
-                return 1;
-            }
-            file_keys.insert(file_key);
-            if (!tape.is_string(sha_node) || !native_lower_hex_sha(tape.str_view(sha_node))) {
-                std::fprintf(stderr, "brat pkg: %s has no valid SHA-256\n", label.c_str());
-                return 1;
-            }
-        }
-        const uint32_t url_node = tape.get(item_node, "url");
-        if (!tape.is_string(url_node) || !native_safe_url(tape.str_view(url_node))) {
-            std::fprintf(stderr, "brat pkg: %s has no valid URL\n", label.c_str());
-            return 1;
-        }
-        const uint32_t sha_node = tape.get(item_node, "sha256");
-        if (!tape.is_string(sha_node) || !native_lower_hex_sha(tape.str_view(sha_node))) {
-            std::fprintf(stderr, "brat pkg: %s has no valid SHA-256\n", label.c_str());
-            return 1;
-        }
-        if (!is_archive) {
-            std::string body, why;
-            if (!native_read_vendor_file(vendor, filename, body, why)) {
-                std::fprintf(stderr, "brat pkg: verify %s: %s\n", filename.c_str(), why.c_str());
-                return 1;
-            }
-            if (sha256_hex(body) != tape.str_view(sha_node)) {
-                std::fprintf(stderr, "brat pkg: HASH MISMATCH %s\n", filename.c_str());
-                return 1;
-            }
-            const uint32_t name_node = tape.get(item_node, "name");
-            const uint32_t ver_node = tape.get(item_node, "version");
-            if ((name_node != 0 && !tape.is_null(name_node)) || (ver_node != 0 && !tape.is_null(ver_node))) {
-                if (!tape.is_string(name_node) || !native_pkg_name(tape.str_view(name_node)) ||
-                    !tape.is_string(ver_node) || !native_pkg_version(tape.str_view(ver_node))) {
-                    std::fprintf(stderr, "brat pkg: %s has an invalid package identity\n", filename.c_str());
-                    return 1;
-                }
-                std::string name(tape.str_view(name_node));
-                std::transform(name.begin(), name.end(), name.begin(), [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
-                if (!name_keys.insert(name).second) {
-                    std::fprintf(stderr, "brat pkg: lockfile has duplicate package %s\n", name.c_str());
-                    return 1;
-                }
-            }
-        }
-        verified++;
+    for (uint32_t item = tape.at(tape.root()).first_child; item != 0;
+         item = tape.at(item).next_sibling) {
+        const uint32_t archive = tape.get(item, "archive");
+        const bool is_archive = archive != 0 && !tape.is_null(archive);
+        if (!(is_archive ? native_verify_archive(tape, item, vendor, target, error)
+                         : native_verify_single(tape, item, vendor, error)))
+            return pkg_fail(error);
+        ++verified;
     }
     std::printf("verified %zu package(s)\n", verified);
     return 0;
 }
-
 
 static unsigned long native_process_id() {
 #if defined(_WIN32)
@@ -1556,9 +1327,7 @@ static bool native_read_pkg_index_any(std::string &raw,
     const std::string value = env && *env ? env : "brat-index.json";
     if (value.find("://") != std::string::npos) {
         index_label = value;
-        std::string scheme = value.substr(0, value.find("://"));
-        std::transform(scheme.begin(), scheme.end(), scheme.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const std::string scheme = ascii_lower(value.substr(0, value.find("://")));
         is_remote = scheme != "file";
         bool conn_internal = false;
         if (!native_fetch_package_url(value, raw, error, true, false, &conn_internal)) {
@@ -1599,10 +1368,8 @@ static int native_pkg_list() {
     std::string raw, error;
     bool exists = false;
     json_wire::JsonTape tape;
-    if (!native_read_lock(raw, tape, exists, error)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
+    if (!native_read_lock(raw, tape, exists, error))
+        return pkg_fail(error);
     if (!exists || tape.at(tape.root()).count == 0) {
         std::puts("empty lock");
         return 0;
@@ -1896,7 +1663,7 @@ static bool native_pkg_collect_plan(
     }
     const std::string url(tape.str_view(url_node));
     const uint32_t sha_node = tape.get(entry, "sha256");
-    if (!tape.is_string(sha_node) || !native_lower_hex_sha(tape.str_view(sha_node))) {
+    if (!tape.is_string(sha_node) || !pkg_archive::lower_hex_sha(tape.str_view(sha_node))) {
         error = name + "@" + found->second.version + " has no valid SHA-256";
         return false;
     }
@@ -1924,10 +1691,7 @@ static bool native_pkg_collect_plan(
     }
     const size_t slash = name.rfind('/');
     const std::string filename = name.substr(slash + 1) + ".brat";
-    std::string file_key = filename;
-    std::transform(file_key.begin(), file_key.end(), file_key.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
+    const std::string file_key = ascii_lower(filename);
     auto [other, inserted] = filenames.emplace(file_key, name);
     if (!inserted && other->second != name) {
         error = other->second + " and " + name + " both install as " + filename;
@@ -1936,24 +1700,6 @@ static bool native_pkg_collect_plan(
     plan.push_back({name, found->second.version, url, digest, filename, std::move(body)});
     active.erase(name);
     completed.insert(name);
-    return true;
-}
-
-static bool native_ensure_directory(const std::filesystem::path &path,
-                                    std::string &error) {
-    std::error_code ec;
-    auto status = std::filesystem::symlink_status(path, ec);
-    if (ec == std::errc::no_such_file_or_directory ||
-        (!ec && status.type() == std::filesystem::file_type::not_found)) {
-        ec.clear();
-        std::filesystem::create_directory(path, ec);
-        if (!ec) status = std::filesystem::symlink_status(path, ec);
-    }
-    if (ec || std::filesystem::is_symlink(status) || !std::filesystem::is_directory(status)) {
-        error = "not a real directory: " + path.string();
-        if (ec) error += ": " + ec.message();
-        return false;
-    }
     return true;
 }
 
@@ -2016,9 +1762,7 @@ static bool native_archive_lock_data(const json_wire::JsonTape &old_tape,
                                      std::string &data, std::string &error) {
     std::set<std::string> replacing;
     for (const auto &it : plan) {
-        std::string low = it.archive;
-        std::transform(low.begin(), low.end(), low.begin(),
-                       [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+        const std::string low = ascii_lower(it.archive);
         replacing.insert(std::move(low));
     }
     std::vector<uint32_t> kept;
@@ -2027,9 +1771,7 @@ static bool native_archive_lock_data(const json_wire::JsonTape &old_tape,
              item = old_tape.at(item).next_sibling) {
             const uint32_t an = old_tape.get(item, "archive");
             if (old_tape.is_string(an) && !old_tape.str_view(an).empty()) {
-                std::string low(old_tape.str_view(an));
-                std::transform(low.begin(), low.end(), low.begin(),
-                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                const std::string low = ascii_lower(old_tape.str_view(an));
                 if (replacing.contains(low)) continue;
             }
             kept.push_back(item);
@@ -2226,10 +1968,8 @@ static int native_pkg_remove(const std::string &name) {
     std::string raw, error;
     bool exists = false;
     json_wire::JsonTape tape;
-    if (!native_read_lock(raw, tape, exists, error)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
+    if (!native_read_lock(raw, tape, exists, error))
+        return pkg_fail(error);
     std::vector<uint32_t> kept;
     uint32_t selected = 0;
     bool is_archive = false;
@@ -2333,24 +2073,16 @@ static int native_pkg_add_archive(const std::string &spec, bool allow_file_root,
     std::string lock_raw, new_lock, error;
     bool lock_exists = false;
     json_wire::JsonTape lock_tape;
-    if (!native_read_lock(lock_raw, lock_tape, lock_exists, error)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
+    if (!native_read_lock(lock_raw, lock_tape, lock_exists, error))
+        return pkg_fail(error);
     std::vector<pkg_archive::ArchivePlanItem> plan;
     if (!pkg_archive::resolve_archive_graph(spec, allow_file_root, target, lock_tape,
-                                            lock_exists, plan, error)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
-    if (!native_archive_lock_data(lock_tape, lock_exists, plan, new_lock, error)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
-    if (!native_stage_vendor_tree({}, plan, &new_lock, error)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
+                                            lock_exists, plan, error))
+        return pkg_fail(error);
+    if (!native_archive_lock_data(lock_tape, lock_exists, plan, new_lock, error))
+        return pkg_fail(error);
+    if (!native_stage_vendor_tree({}, plan, &new_lock, error))
+        return pkg_fail(error);
     for (const auto &it : plan) {
         const std::string ver = it.version.empty() ? std::string() : ("@" + it.version);
         std::printf("add %s%s %.12s (%zu file(s))\n",
@@ -2385,14 +2117,10 @@ static int native_pkg_add_url(const std::string &url, const std::string &target)
     std::string lock_raw, new_lock;
     bool lock_exists = false;
     json_wire::JsonTape lock_tape;
-    if (!native_read_lock(lock_raw, lock_tape, lock_exists, error)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
-    if (!native_pkg_lock_data(lock_tape, lock_exists, plan, new_lock, error)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
+    if (!native_read_lock(lock_raw, lock_tape, lock_exists, error))
+        return pkg_fail(error);
+    if (!native_pkg_lock_data(lock_tape, lock_exists, plan, new_lock, error))
+        return pkg_fail(error);
     if (!native_stage_pkg_files(plan, &new_lock, error)) {
         std::fprintf(stderr, "brat pkg: write %s\n", error.c_str());
         return 1;
@@ -2426,10 +2154,8 @@ static int native_pkg_add(const std::string &spec, const std::string &target) {
     bool index_exists = false, index_remote = false, index_block_internal = false;
     json_wire::JsonTape index_tape;
     if (!native_read_pkg_index_any(index_raw, index_tape, index_exists, index_remote,
-                                   index_label, error, &index_block_internal)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
+                                   index_label, error, &index_block_internal))
+        return pkg_fail(error);
     const uint32_t packages = index_exists ? index_tape.get(index_tape.root(), "packages") : 0;
     if (packages == 0) {
         std::fprintf(stderr, "brat pkg: %s is not in %s\n", name.c_str(), index_label.c_str());
@@ -2438,15 +2164,10 @@ static int native_pkg_add(const std::string &spec, const std::string &target) {
     std::string lock_raw;
     bool lock_exists = false;
     json_wire::JsonTape lock_tape;
-    if (!native_read_lock(lock_raw, lock_tape, lock_exists, error)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
+    if (!native_read_lock(lock_raw, lock_tape, lock_exists, error))
+        return pkg_fail(error);
     std::map<std::string, std::vector<std::string>> constraints;
-    std::string unpinned = name;
-    std::transform(unpinned.begin(), unpinned.end(), unpinned.begin(), [](unsigned char c) {
-        return static_cast<char>(std::tolower(c));
-    });
+    const std::string unpinned = ascii_lower(name);
     if (lock_exists) {
         for (uint32_t item = lock_tape.at(lock_tape.root()).first_child; item != 0;
              item = lock_tape.at(item).next_sibling) {
@@ -2454,10 +2175,7 @@ static int native_pkg_add(const std::string &spec, const std::string &target) {
             const uint32_t locked_version = lock_tape.get(item, "version");
             if (!lock_tape.is_string(locked_name) || !lock_tape.is_string(locked_version)) continue;
             std::string key(lock_tape.str_view(locked_name));
-            std::string folded = key;
-            std::transform(folded.begin(), folded.end(), folded.begin(), [](unsigned char c) {
-                return static_cast<char>(std::tolower(c));
-            });
+            const std::string folded = ascii_lower(key);
             if (folded != unpinned)
                 constraints[key].push_back("=" + std::string(lock_tape.str_view(locked_version)));
         }
@@ -2475,15 +2193,11 @@ static int native_pkg_add(const std::string &spec, const std::string &target) {
     std::set<std::string> completed, active;
     std::map<std::string, std::string> filenames;
     if (!native_pkg_collect_plan(index_tape, resolved, name, completed, active,
-                                 filenames, plan, error, !index_remote, index_block_internal)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
+                                 filenames, plan, error, !index_remote, index_block_internal))
+        return pkg_fail(error);
     std::string new_lock;
-    if (!native_pkg_lock_data(lock_tape, lock_exists, plan, new_lock, error)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
+    if (!native_pkg_lock_data(lock_tape, lock_exists, plan, new_lock, error))
+        return pkg_fail(error);
     if (!native_stage_pkg_files(plan, &new_lock, error)) {
         std::fprintf(stderr, "brat pkg: install failed: %s\n", error.c_str());
         return 1;
@@ -2498,10 +2212,8 @@ static int native_pkg_install(const std::string &target) {
     std::string raw, error;
     bool exists = false;
     json_wire::JsonTape tape;
-    if (!native_read_lock(raw, tape, exists, error)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
+    if (!native_read_lock(raw, tape, exists, error))
+        return pkg_fail(error);
     if (!exists || tape.at(tape.root()).count == 0) {
         std::fprintf(stderr, "brat pkg: empty lock\n");
         return 1;
@@ -2616,10 +2328,8 @@ static int native_pkg_update(int argc, char **argv) {
     std::string lock_raw, error;
     bool lock_exists = false;
     json_wire::JsonTape lock_tape;
-    if (!native_read_lock(lock_raw, lock_tape, lock_exists, error)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
+    if (!native_read_lock(lock_raw, lock_tape, lock_exists, error))
+        return pkg_fail(error);
     std::vector<std::string> locked_names;
     std::map<std::string, uint32_t> locked_by_name;
     if (lock_exists) {
@@ -2649,10 +2359,8 @@ static int native_pkg_update(int argc, char **argv) {
     bool index_exists = false, index_remote = false, index_block_internal = false;
     json_wire::JsonTape index_tape;
     if (!native_read_pkg_index_any(index_raw, index_tape, index_exists, index_remote,
-                                   index_label, error, &index_block_internal)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
+                                   index_label, error, &index_block_internal))
+        return pkg_fail(error);
     const uint32_t packages = index_exists ? index_tape.get(index_tape.root(), "packages") : 0;
     if (!index_exists || !index_tape.is_object(packages)) {
         std::fprintf(stderr, "brat pkg: package index has no packages object\n");
@@ -2704,10 +2412,8 @@ static int native_pkg_update(int argc, char **argv) {
     std::map<std::string, std::string> filenames;
     for (const std::string &root : roots) {
         if (!native_pkg_collect_plan(index_tape, resolved, root, completed, active,
-                                     filenames, plan, error, !index_remote, index_block_internal)) {
-            std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-            return 1;
-        }
+                                     filenames, plan, error, !index_remote, index_block_internal))
+            return pkg_fail(error);
     }
     std::vector<std::pair<const NativePkgPlanItem *, std::string>> changes;
     for (const auto &item : plan) {
@@ -2816,10 +2522,8 @@ static int native_pkg_publish(int argc, char **argv) {
     const std::string digest = sha256_hex(body);
 
     std::filesystem::path index_path;
-    if (!native_index_path(index_path, error)) {
-        std::fprintf(stderr, "brat pkg: %s\n", error.c_str());
-        return 1;
-    }
+    if (!native_index_path(index_path, error))
+        return pkg_fail(error);
     std::string raw;
     bool index_exists = false;
     json_wire::JsonTape tape;

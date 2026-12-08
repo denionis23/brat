@@ -8,7 +8,6 @@
 #include <set>
 
 namespace {
-
 using View = StmtView;
 using ::stmt_view;
 using ::stmt_else_of;
@@ -223,7 +222,7 @@ TouchDetail touch_detail(const Stmt &s, const FnSummaries *fns = nullptr) {
     for (size_t ni = 0; ni < nodes.size(); ni++) {
         const Expr *n = nodes[ni];
         if (!n) continue;
-        if (n->k == EK::Var && g_closure_lets && expanded.insert(n->a).second) {
+        if ((n->k == EK::Var || n->k == EK::Call) && g_closure_lets && expanded.insert(n->a).second) {
             auto cl = g_closure_lets->find(n->a);
             if (cl != g_closure_lets->end()) each_node(cl->second, nodes);
         }
@@ -308,7 +307,6 @@ TouchDetail touch_detail(const Stmt &s, const FnSummaries *fns = nullptr) {
 
 using StructFields = std::map<std::string, std::map<std::string, std::string>>;
 
-constexpr std::string (*trim_type)(std::string_view) = &trim_type_ann;
 
 bool is_acyclic_type(const std::string &raw, const std::set<std::string> &acyc_structs) {
     std::string t = trim_type_ann(raw);
@@ -422,34 +420,18 @@ std::optional<std::string> infer_cap_type(const Expr *e,
     case EK::Idx: {
         auto bt = infer_cap_type(e->kids.empty() ? nullptr : e->kids[0].get(), vars, sf);
         if (!bt) return std::nullopt;
-        std::string a = trim_type(*bt);
-        if (a.rfind("vec[", 0) == 0 && a.back() == ']')
-            return trim_type(a.substr(4, a.size() - 5));
-        if (a.rfind("map[", 0) == 0 && a.back() == ']') {
-            std::string inner = a.substr(4, a.size() - 5);
-            int depth = 0;
-            size_t split = std::string::npos;
-            for (size_t i = 0; i < inner.size(); i++) {
-                if (inner[i] == '[' || inner[i] == '(') depth++;
-                else if (inner[i] == ']' || inner[i] == ')') {
-                    if (depth > 0) depth--;
-                } else if (inner[i] == ',' && depth == 0) {
-                    split = i;
-                    break;
-                }
-            }
-            return trim_type(split == std::string::npos ? inner : inner.substr(split + 1));
-        }
+        std::string el = container_elem_ann(*bt);
+        if (!el.empty()) return el;
         return std::nullopt;
     }
     case EK::Field: {
         auto bt = infer_cap_type(e->kids.empty() ? nullptr : e->kids[0].get(), vars, sf);
         if (!bt) return std::nullopt;
-        auto sit = sf.find(trim_type(*bt));
+        auto sit = sf.find(trim_type_ann(*bt));
         if (sit == sf.end()) return std::nullopt;
         auto fit = sit->second.find(e->b);
         if (fit == sit->second.end()) return std::nullopt;
-        return trim_type(fit->second);
+        return trim_type_ann(fit->second);
     }
     default:
         return std::nullopt;
@@ -465,15 +447,15 @@ void collect_var_types(const View &body, std::map<std::string, std::string> &var
                 vars[s->a] = *inf;
             } else if (s->ann && !s->ann->empty() &&
                        (!s->e1 || s->e1->k != EK::Var || vars.count(s->e1->a))) {
-                vars[s->a] = trim_type(*s->ann);
+                vars[s->a] = trim_type_ann(*s->ann);
             }
         } else if (s->k == SK::ForRange && !s->a.empty()) {
             vars[s->a] = "i64";
         } else if (s->k == SK::ForIter && !s->a.empty()) {
             if (auto bt = infer_cap_type(s->e1.get(), vars, sf)) {
-                std::string a = trim_type(*bt);
+                std::string a = trim_type_ann(*bt);
                 if (a.rfind("vec[", 0) == 0 && a.back() == ']')
-                    vars[s->a] = trim_type(a.substr(4, a.size() - 5));
+                    vars[s->a] = trim_type_ann(a.substr(4, a.size() - 5));
                 else if (a == "str")
                     vars[s->a] = "str";
             }
@@ -515,8 +497,6 @@ void alias_map(const View &body, std::map<std::string, std::string> &out,
     }
 }
 
-// `below` receives the names bound once to a part of their root, as in
-// `let tmp = v[0]`: such a name stands for something under `v`, never for `v`.
 void cycle_alias_map(const View &body, std::map<std::string, std::string> &out,
                      const std::map<std::string, std::string> &vars,
                      const StructFields &sf, const std::set<std::string> &acyc_structs,
@@ -554,7 +534,7 @@ std::string resolve(std::string name, const std::map<std::string, std::string> &
 }
 
 struct InsEdge {
-    std::string c_override;   // non-empty when lhs is a synthetic variable name (let / global_ins)
+    std::string c_override;
     const Expr *c_expr = nullptr;
     const Expr *v_expr = nullptr;
 };
@@ -701,14 +681,11 @@ void cycles(const View &body, std::vector<BorrowDiag> &out, Owner &own,
             std::string rc = ed.c_override.empty() ? root(ed.c_expr) : ed.c_override;
             std::string rv = root(ed.v_expr);
             if (rc.empty() || rv.empty()) continue;
-            // `x[i] = x[j]` and `x.next = x.next.next`: what sits below `x`
-            // already cannot come to hold `x` by moving up to it.
             if ((s->k == SK::SetIdx || s->k == SK::SetField) && ed.c_expr &&
                 ed.c_expr == s->e1.get() && ed.c_expr->k == EK::Var && rc == rv &&
                 is_nested_place(ed.v_expr))
                 continue;
             if (vars.count(rv) && is_acyclic_type(vars.at(rv), acyc)) continue;
-            // The same through a name: `let tmp = x[i]` and then `x[j] = tmp`.
             const bool part = ed.v_expr && ed.v_expr->k == EK::Var && below.count(rv) > 0;
             rc = resolve(rc, alias);
             rv = resolve(rv, alias);
@@ -736,7 +713,7 @@ void cycles(const View &body, std::vector<BorrowDiag> &out, Owner &own,
             for (const auto &f : s->fns) {
                 std::map<std::string, std::string> fvars = vars;
                 for (const auto &p : f.params)
-                    if (p.ann && !p.ann->empty()) fvars[p.name] = trim_type(*p.ann);
+                    if (p.ann && !p.ann->empty()) fvars[p.name] = trim_type_ann(*p.ann);
                 run_cycles(view(f.body), std::move(fvars), out, fns, sf, acyc);
             }
             break;
@@ -1208,9 +1185,6 @@ FnSummaries build_fn_summaries(const std::vector<StmtP> &body,
                             }
                         }
                     }
-                    // The names are copied for a block that exists. Copied for
-                    // every statement, 5,000 `let` in one function took ten
-                    // seconds: three copies of all the names so far at each.
                     if (!s->body.empty()) {
                         std::set<std::string> b1 = local;
                         if ((s->k == SK::ForRange || s->k == SK::ForIter) && !s->a.empty())
@@ -1240,8 +1214,7 @@ FnSummaries build_fn_summaries(const std::vector<StmtP> &body,
     }
     return fns;
 }
-
-}  // namespace
+}
 
 std::string schedule_msg(const std::string &cb, const std::string &callee,
                          const std::string &global) {
@@ -1456,7 +1429,7 @@ std::vector<BorrowDiag> sharing_check(
                 for (const auto &f : node->fns) {
                     std::map<std::string, std::string> fvars;
                     for (const auto &p : f.params) {
-                        if (p.ann && !p.ann->empty()) fvars[p.name] = trim_type(*p.ann);
+                        if (p.ann && !p.ann->empty()) fvars[p.name] = trim_type_ann(*p.ann);
                         else if (node->k == SK::Impl && p.name == "self" &&
                                  (sf.count(node->a) || sf.count("__enum__:" + node->a)))
                             fvars[p.name] = node->a;

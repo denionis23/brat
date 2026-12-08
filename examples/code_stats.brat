@@ -56,7 +56,6 @@ fn lookup_lang(specs: vec[LangSpec], path: str) -> Option[LangSpec] {
   return None
 }
 
-// Returns [class_tag, next_in_block] where class_tag: 0 = blank, 1 = comment, 2 = code.
 fn classify_line(raw: str, lang: LangSpec, in_block_init: i64) -> vec[i64] {
   let trimmed = raw.trim()
   if len(trimmed) == 0 {

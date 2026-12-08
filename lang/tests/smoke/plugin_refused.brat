@@ -1,0 +1,8 @@
+fn main() -> i64 {
+  let lib = lib_open("libm.so.6")
+  let f = lib_sym(lib, "cos")
+  let r = call(f, "f64(f64)", 0.0)
+  lib_close(lib)
+  print(r)
+  return 0
+}

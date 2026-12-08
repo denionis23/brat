@@ -1,0 +1,9 @@
+fn main() {
+  let mut v = [1]
+  let f = fn() { v.push(1) }
+  spawn {
+    f()
+  }
+  print(len(v))
+  join_all()
+}

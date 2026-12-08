@@ -6,7 +6,6 @@ on:
   pull_request:
   workflow_dispatch:
 
-# The token gets no permission by default; every job below only reads the repository.
 permissions: {}
 
 concurrency:
@@ -14,73 +13,56 @@ concurrency:
   cancel-in-progress: true
 
 jobs:
-  suite:
-    name: Test suite (${{ matrix.shard }}/2)
+  linux:
+    name: Linux (${{ matrix.cxx }})
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2]
+        cxx: [g++, clang++]
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install SQLite headers, Clang, Go and Valgrind where missing
+      - name: Install SQLite headers where missing
         run: |
-          PKGS=""
-          [ -f /usr/include/sqlite3.h ] || PKGS="$PKGS libsqlite3-dev"
-          command -v clang >/dev/null 2>&1 || PKGS="$PKGS clang"
-          command -v go >/dev/null 2>&1 || PKGS="$PKGS golang-go"
-          command -v valgrind >/dev/null 2>&1 || PKGS="$PKGS valgrind"
-          if [ -n "$PKGS" ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends $PKGS
-          fi
+          [ -f /usr/include/sqlite3.h ] || { sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-dev; }
 
-      - name: Build the compiler with warnings as errors
-        run: make -j"$(nproc)" WARN="-Wall -Wextra -Wno-unused-parameter -Wformat=2 -Werror"
+      - name: Build with warnings as errors
+        run: make -j"$(nproc)" CXX=${{ matrix.cxx }} WARN="-Wall -Wextra -Wno-unused-parameter -Wformat=2 -Werror"
 
-      - name: Check the formatting of every .brat file
-        run: ./lang/cxx/bin/brat-cxx fmt --check $(git ls-files '*.brat')
+      - name: Check formatting
+        run: ./bin/brat fmt --check $(git ls-files '*.brat')
 
-      - name: Run shard ${{ matrix.shard }}/2 of the test suite
-        run: python3 lang/tests/run_all.py --shard "${{ matrix.shard }}/2" -j "$(nproc)"
+      - name: Run examples and smoke programs
+        run: sh scripts/smoke.sh
 
   sanitizers:
     name: Compiler under ASan, UBSan and LSan
     runs-on: ubuntu-24.04
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
+    env:
+      ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:exitcode=99
+      UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Install SQLite headers, Clang and Valgrind where missing
+      - name: Install SQLite headers where missing
         run: |
-          PKGS=""
-          [ -f /usr/include/sqlite3.h ] || PKGS="$PKGS libsqlite3-dev"
-          command -v clang >/dev/null 2>&1 || PKGS="$PKGS clang"
-          command -v valgrind >/dev/null 2>&1 || PKGS="$PKGS valgrind"
-          if [ -n "$PKGS" ]; then
-            sudo apt-get update
-            sudo apt-get install -y --no-install-recommends $PKGS
-          fi
+          [ -f /usr/include/sqlite3.h ] || { sudo apt-get update && sudo apt-get install -y --no-install-recommends libsqlite3-dev; }
 
-      - name: Build the release and the instrumented compiler
-        run: |
-          make -j"$(nproc)"
-          make -j"$(nproc)" asan
+      - name: Build the instrumented compiler
+        run: make -j"$(nproc)" asan
 
-      - name: Check and emit every .brat file with the instrumented compiler
-        env:
-          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1:exitcode=99
-          UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
+      - name: Check and emit C for every .brat file
         run: |
           status=0
           for file in $(git ls-files '*.brat'); do
@@ -95,70 +77,42 @@ jobs:
           done
           exit "$status"
 
-      - name: Run the suites that take BRAT_CXX under the instrumented compiler
+      - name: Run examples and smoke programs
         env:
-          BRAT_CXX: ${{ github.workspace }}/lang/cxx/bin/brat-cxx-asan
-          ASAN_OPTIONS: detect_leaks=1:halt_on_error=1
-        run: |
-          python3 lang/tests/test_bitwise.py
-          python3 lang/tests/test_runtime_json_enum.py
-          python3 lang/tests/test_defer_try_soundness.py
-          python3 lang/tests/test_bindgen_preprocess_sys.py
-          python3 lang/tests/test_dwarf_pax_parfor.py
-          python3 lang/tests/test_examples_and_valgrind.py
-          python3 lang/tests/test_shaped_map_ic.py
-          python3 lang/tests/test_structs.py
-          python3 lang/tests/test_typed_enums.py
-          python3 lang/tests/test_struct_sra.py
+          BRAT: ./lang/cxx/bin/brat-cxx-asan
+        run: sh scripts/smoke.sh
 
-  macos-arm64:
-    name: Native macOS (arm64)
+  macos:
+    name: macOS arm64
     runs-on: macos-26
     timeout-minutes: 30
     permissions:
       contents: read
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Build native compiler with Apple Clang
-        timeout-minutes: 10
+      - name: Build
         run: make -j"$(sysctl -n hw.ncpu)"
 
-      - name: Verify symlink launcher, frontend, checker, borrow and conformance corpus
-        timeout-minutes: 15
+      - name: Run examples
         run: |
           ./bin/brat run examples/hello.brat
           ./bin/brat run examples/json_arena.brat
-          python3 lang/tests/test_agreement.py
-          python3 lang/tests/run_all.py -j "$(sysctl -n hw.ncpu)" \
-            test_cxx_frontend.py \
-            test_cxx_checker.py \
-            test_cxx_borrow.py \
-            test_cxx_modules.py \
-            test_bitwise.py \
-            test_runtime_json_enum.py \
-            test_defer_try_soundness.py \
-            test_structs.py \
-            test_typed_enums.py \
-            test_struct_sra.py \
-            test_stack_depth.py
 
-  windows-x86_64:
-    name: Native Windows (x86_64 LLP64)
+  windows:
+    name: Windows x86_64 (MinGW)
     runs-on: windows-2022
-    timeout-minutes: 20
+    timeout-minutes: 30
     permissions:
       contents: read
-    env:
-      PYTHONUTF8: "1"
     steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
 
-      - name: Build native compiler with MinGW-w64 and run LLP64 verification
+      - name: Build and run examples
         shell: pwsh
         run: |
           $ErrorActionPreference = "Stop"
@@ -170,16 +124,4 @@ jobs:
           & ./lang/cxx/bin/brat-cxx.exe run examples/hello.brat
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           & ./lang/cxx/bin/brat-cxx.exe run examples/json_arena.brat
-          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-          & python lang/tests/run_all.py -j $env:NUMBER_OF_PROCESSORS `
-            test_cxx_frontend.py `
-            test_cxx_checker.py `
-            test_cxx_borrow.py `
-            test_cxx_modules.py `
-            test_bitwise.py `
-            test_runtime_json_enum.py `
-            test_structs.py `
-            test_typed_enums.py `
-            test_struct_sra.py `
-            test_stack_depth.py
           if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }

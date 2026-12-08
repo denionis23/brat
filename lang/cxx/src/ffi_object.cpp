@@ -15,9 +15,7 @@
 #endif
 
 namespace native_ffi {
-
 namespace {
-
 inline uint16_t rd16(const uint8_t *p, bool le) {
     return le ? static_cast<uint16_t>(uint16_t(p[0]) | (uint16_t(p[1]) << 8))
               : static_cast<uint16_t>((uint16_t(p[0]) << 8) | uint16_t(p[1]));
@@ -190,7 +188,7 @@ bool parse_abbrev_table(std::string_view abbrev_sec, size_t offset, AbbrevTable 
             if (aname == 0 && aform == 0) break;
             if (decl.attrs.size() >= 4096u) return false;
             int64_t imp = 0;
-            if (aform == 0x21u /* DW_FORM_implicit_const */) {
+            if (aform == 0x21u ) {
                 if (!read_sleb(p, n, pos, imp)) return false;
             }
             decl.attrs.push_back(AbbrevAttr{aname, aform, imp});
@@ -338,7 +336,7 @@ bool parse_dwarf_sections(const DwarfSections &sec,
 
         auto decode_loc_block = [&](uint64_t bl, DieAttrVal &val) -> bool {
             if (bl > cu_end - pos) return false;
-            if (bl >= 2 && p[pos] == 0x23u /* DW_OP_plus_uconst */) {
+            if (bl >= 2 && p[pos] == 0x23u ) {
                 size_t bp = pos + 1;
                 uint64_t u = 0;
                 if (read_uleb(p, pos + static_cast<size_t>(bl), bp, u) &&
@@ -346,7 +344,7 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     val.has_int = true;
                     val.ival = static_cast<int64_t>(u);
                 }
-            } else if (bl >= 1 && p[pos] >= 0x30u && p[pos] <= 0x4Fu /* DW_OP_lit0..31 */) {
+            } else if (bl >= 1 && p[pos] >= 0x30u && p[pos] <= 0x4Fu ) {
                 val.has_int = true;
                 val.ival = int64_t(p[pos] - 0x30u);
             }
@@ -363,11 +361,11 @@ bool parse_dwarf_sections(const DwarfSections &sec,
 
         auto read_form = [&](uint64_t form, int64_t imp_const, DieAttrVal &val) -> bool {
             int ind_depth = 0;
-            while (form == 0x16u /* DW_FORM_indirect */) {
+            while (form == 0x16u ) {
                 if (++ind_depth > 8 || !read_uleb(p, cu_end, pos, form)) return false;
             }
             switch (form) {
-                case 0x01u: {  // DW_FORM_addr
+                case 0x01u: {
                     if (cu_end - pos < addr_size) return false;
                     val.has_int = true;
                     val.ival = (addr_size == 8) ? static_cast<int64_t>(rd64(p + pos, le))
@@ -375,40 +373,40 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     pos += addr_size;
                     return true;
                 }
-                case 0x03u: {  // DW_FORM_block2
+                case 0x03u: {
                     if (cu_end - pos < 2) return false;
                     const uint16_t bl = rd16(p + pos, le);
                     pos += 2;
                     return decode_loc_block(bl, val);
                 }
-                case 0x04u: {  // DW_FORM_block4
+                case 0x04u: {
                     if (cu_end - pos < 4) return false;
                     const uint32_t bl = rd32(p + pos, le);
                     pos += 4;
                     return decode_loc_block(bl, val);
                 }
-                case 0x05u: {  // DW_FORM_data2
+                case 0x05u: {
                     if (cu_end - pos < 2) return false;
                     val.has_int = true;
                     val.ival = rd16(p + pos, le);
                     pos += 2;
                     return true;
                 }
-                case 0x06u: {  // DW_FORM_data4
+                case 0x06u: {
                     if (cu_end - pos < 4) return false;
                     val.has_int = true;
                     val.ival = rd32(p + pos, le);
                     pos += 4;
                     return true;
                 }
-                case 0x07u: {  // DW_FORM_data8
+                case 0x07u: {
                     if (cu_end - pos < 8) return false;
                     val.has_int = true;
                     val.ival = static_cast<int64_t>(rd64(p + pos, le));
                     pos += 8;
                     return true;
                 }
-                case 0x08u: {  // DW_FORM_string
+                case 0x08u: {
                     const size_t start = pos;
                     while (pos < cu_end && p[pos] != 0) ++pos;
                     if (pos >= cu_end) return false;
@@ -418,36 +416,36 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     ++pos;
                     return true;
                 }
-                case 0x09u:    // DW_FORM_block
-                case 0x18u: {  // DW_FORM_exprloc
+                case 0x09u:
+                case 0x18u: {
                     uint64_t bl = 0;
                     if (!read_uleb(p, cu_end, pos, bl)) return false;
                     return decode_loc_block(bl, val);
                 }
-                case 0x0Au: {  // DW_FORM_block1
+                case 0x0Au: {
                     if (pos >= cu_end) return false;
                     const uint8_t bl = p[pos++];
                     return decode_loc_block(bl, val);
                 }
-                case 0x0Bu: {  // DW_FORM_data1
+                case 0x0Bu: {
                     if (pos >= cu_end) return false;
                     val.has_int = true;
                     val.ival = p[pos++];
                     return true;
                 }
-                case 0x0Cu: {  // DW_FORM_flag
+                case 0x0Cu: {
                     if (pos >= cu_end) return false;
                     val.flag = (p[pos++] != 0);
                     return true;
                 }
-                case 0x0Du: {  // DW_FORM_sdata
+                case 0x0Du: {
                     int64_t sv = 0;
                     if (!read_sleb(p, cu_end, pos, sv)) return false;
                     val.has_int = true;
                     val.ival = sv;
                     return true;
                 }
-                case 0x0Eu: {  // DW_FORM_strp
+                case 0x0Eu: {
                     if (cu_end - pos < off_sz) return false;
                     const uint64_t soff = is_dw64 ? rd64(p + pos, le) : rd32(p + pos, le);
                     pos += off_sz;
@@ -455,7 +453,7 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     val.sval = (soff <= sec.debug_str.size()) ? cstr_at(sec.debug_str, static_cast<size_t>(soff)) : std::string();
                     return true;
                 }
-                case 0x0Fu: {  // DW_FORM_udata
+                case 0x0Fu: {
                     uint64_t uv = 0;
                     if (!read_uleb(p, cu_end, pos, uv)) return false;
                     if (uv <= static_cast<uint64_t>(INT64_MAX)) {
@@ -464,7 +462,7 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     }
                     return true;
                 }
-                case 0x10u: {  // DW_FORM_ref_addr
+                case 0x10u: {
                     const size_t rsz = (version == 2) ? addr_size : off_sz;
                     if (cu_end - pos < rsz) return false;
                     const uint64_t roff = (rsz == 8) ? rd64(p + pos, le) : rd32(p + pos, le);
@@ -474,45 +472,45 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     val.ref_off = roff;
                     return true;
                 }
-                case 0x11u: {  // DW_FORM_ref1
+                case 0x11u: {
                     if (pos >= cu_end) return false;
                     return set_cu_ref(p[pos++], val);
                 }
-                case 0x12u: {  // DW_FORM_ref2
+                case 0x12u: {
                     if (cu_end - pos < 2) return false;
                     const uint16_t rel = rd16(p + pos, le);
                     pos += 2;
                     return set_cu_ref(rel, val);
                 }
-                case 0x13u: {  // DW_FORM_ref4
+                case 0x13u: {
                     if (cu_end - pos < 4) return false;
                     const uint32_t rel = rd32(p + pos, le);
                     pos += 4;
                     return set_cu_ref(rel, val);
                 }
-                case 0x14u: {  // DW_FORM_ref8
+                case 0x14u: {
                     if (cu_end - pos < 8) return false;
                     const uint64_t rel = rd64(p + pos, le);
                     pos += 8;
                     return set_cu_ref(rel, val);
                 }
-                case 0x15u: {  // DW_FORM_ref_udata
+                case 0x15u: {
                     uint64_t u = 0;
                     if (!read_uleb(p, cu_end, pos, u)) return false;
                     return set_cu_ref(u, val);
                 }
-                case 0x17u: {  // DW_FORM_sec_offset
+                case 0x17u: {
                     if (cu_end - pos < off_sz) return false;
                     val.has_int = true;
                     val.ival = static_cast<int64_t>(is_dw64 ? rd64(p + pos, le) : rd32(p + pos, le));
                     pos += off_sz;
                     return true;
                 }
-                case 0x19u: {  // DW_FORM_flag_present
+                case 0x19u: {
                     val.flag = true;
                     return true;
                 }
-                case 0x1Au: {  // DW_FORM_strx
+                case 0x1Au: {
                     uint64_t idx = 0;
                     if (!read_uleb(p, cu_end, pos, idx)) return false;
                     val.has_str = true;
@@ -520,32 +518,32 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     val.strx_idx = idx;
                     return true;
                 }
-                case 0x1Bu:     // DW_FORM_addrx
-                case 0x22u:     // DW_FORM_loclistx
-                case 0x23u:     // DW_FORM_rnglistx
-                case 0x1F20u:   // DW_FORM_GNU_addr_index
-                case 0x1F21u: { // DW_FORM_GNU_str_index
+                case 0x1Bu:
+                case 0x22u:
+                case 0x23u:
+                case 0x1F20u:
+                case 0x1F21u: {
                     uint64_t idx = 0;
                     return read_uleb(p, cu_end, pos, idx);
                 }
-                case 0x1Cu: {  // DW_FORM_ref_sup4
+                case 0x1Cu: {
                     if (cu_end - pos < 4) return false;
                     pos += 4;
                     return true;
                 }
-                case 0x1Du:     // DW_FORM_strp_sup
-                case 0x1F01u:   // DW_FORM_GNU_ref_alt
-                case 0x1F02u: { // DW_FORM_GNU_strp_alt
+                case 0x1Du:
+                case 0x1F01u:
+                case 0x1F02u: {
                     if (cu_end - pos < off_sz) return false;
                     pos += off_sz;
                     return true;
                 }
-                case 0x1Eu: {  // DW_FORM_data16
+                case 0x1Eu: {
                     if (cu_end - pos < 16) return false;
                     pos += 16;
                     return true;
                 }
-                case 0x1Fu: {  // DW_FORM_line_strp
+                case 0x1Fu: {
                     if (cu_end - pos < off_sz) return false;
                     const uint64_t soff = is_dw64 ? rd64(p + pos, le) : rd32(p + pos, le);
                     pos += off_sz;
@@ -553,26 +551,26 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     val.sval = (soff <= sec.debug_line_str.size()) ? cstr_at(sec.debug_line_str, static_cast<size_t>(soff)) : std::string();
                     return true;
                 }
-                case 0x20u:    // DW_FORM_ref_sig8
-                case 0x24u: {  // DW_FORM_ref_sup8
+                case 0x20u:
+                case 0x24u: {
                     if (cu_end - pos < 8) return false;
                     pos += 8;
                     return true;
                 }
-                case 0x21u: {  // DW_FORM_implicit_const
+                case 0x21u: {
                     val.has_int = true;
                     val.ival = imp_const;
                     val.flag = (imp_const != 0);
                     return true;
                 }
-                case 0x25u: {  // DW_FORM_strx1
+                case 0x25u: {
                     if (pos >= cu_end) return false;
                     val.has_str = true;
                     val.has_strx = true;
                     val.strx_idx = p[pos++];
                     return true;
                 }
-                case 0x26u: {  // DW_FORM_strx2
+                case 0x26u: {
                     if (cu_end - pos < 2) return false;
                     val.has_str = true;
                     val.has_strx = true;
@@ -580,7 +578,7 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     pos += 2;
                     return true;
                 }
-                case 0x27u: {  // DW_FORM_strx3
+                case 0x27u: {
                     if (cu_end - pos < 3) return false;
                     const uint32_t idx = le ? (uint32_t(p[pos]) | (uint32_t(p[pos + 1]) << 8) | (uint32_t(p[pos + 2]) << 16))
                                             : ((uint32_t(p[pos]) << 16) | (uint32_t(p[pos + 1]) << 8) | uint32_t(p[pos + 2]));
@@ -590,7 +588,7 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     val.strx_idx = idx;
                     return true;
                 }
-                case 0x28u: {  // DW_FORM_strx4
+                case 0x28u: {
                     if (cu_end - pos < 4) return false;
                     val.has_str = true;
                     val.has_strx = true;
@@ -598,10 +596,10 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     pos += 4;
                     return true;
                 }
-                case 0x29u: { if (cu_end - pos < 1) return false; pos += 1; return true; }  // addrx1
-                case 0x2Au: { if (cu_end - pos < 2) return false; pos += 2; return true; }  // addrx2
-                case 0x2Bu: { if (cu_end - pos < 3) return false; pos += 3; return true; }  // addrx3
-                case 0x2Cu: { if (cu_end - pos < 4) return false; pos += 4; return true; }  // addrx4
+                case 0x29u: { if (cu_end - pos < 1) return false; pos += 1; return true; }
+                case 0x2Au: { if (cu_end - pos < 2) return false; pos += 2; return true; }
+                case 0x2Bu: { if (cu_end - pos < 3) return false; pos += 3; return true; }
+                case 0x2Cu: { if (cu_end - pos < 4) return false; pos += 4; return true; }
                 default:
                     return false;
             }
@@ -625,7 +623,7 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                 if (++total_die_attrs > kMaxTotalDieAttrs) { cu_ok = false; break; }
                 DieAttrVal val;
                 if (!read_form(aa.form, aa.implicit_const, val)) { cu_ok = false; break; }
-                if (aa.name == 0x72u /* DW_AT_str_offsets_base */ && val.has_int && val.ival >= 0) {
+                if (aa.name == 0x72u  && val.has_int && val.ival >= 0) {
                     str_offsets_base = static_cast<uint64_t>(val.ival);
                 }
                 die.attrs.emplace(aa.name, std::move(val));
@@ -650,15 +648,15 @@ bool parse_dwarf_sections(const DwarfSections &sec,
         std::unordered_map<uint64_t, std::string> typedef_struct_names;
         for (uint64_t doff : die_order) {
             const RawDie &d = dies[doff];
-            if (d.tag == 0x16u /* DW_TAG_typedef */) {
-                auto nit = d.attrs.find(0x03u /* DW_AT_name */);
-                auto tit = d.attrs.find(0x49u /* DW_AT_type */);
+            if (d.tag == 0x16u ) {
+                auto nit = d.attrs.find(0x03u );
+                auto tit = d.attrs.find(0x49u );
                 if (nit != d.attrs.end() && nit->second.has_str && !nit->second.sval.empty() &&
                     tit != d.attrs.end() && tit->second.has_ref) {
                     auto tdie = dies.find(tit->second.ref_off);
                     if (tdie != dies.end() &&
-                        (tdie->second.tag == 0x13u /* structure_type */ ||
-                         tdie->second.tag == 0x17u /* union_type */)) {
+                        (tdie->second.tag == 0x13u  ||
+                         tdie->second.tag == 0x17u )) {
                         typedef_struct_names.try_emplace(tdie->first, nit->second.sval);
                     }
                 }
@@ -666,9 +664,9 @@ bool parse_dwarf_sections(const DwarfSections &sec,
         }
 
         auto is_qualifier_tag = [](uint64_t tag) {
-            return tag == 0x16u /* typedef */ || tag == 0x26u /* const_type */ ||
-                   tag == 0x35u /* volatile_type */ || tag == 0x37u /* restrict_type */ ||
-                   tag == 0x47u /* atomic_type */;
+            return tag == 0x16u  || tag == 0x26u  ||
+                   tag == 0x35u  || tag == 0x37u  ||
+                   tag == 0x47u ;
         };
 
         auto peel_type = [&](uint64_t ref_off) -> const RawDie * {
@@ -692,7 +690,7 @@ bool parse_dwarf_sections(const DwarfSections &sec,
 
         auto type_shape = [&](auto &self, const RawDie *owner, bool in_member, int depth) -> DwarfSlot {
             if (!owner) return DwarfSlot{"void", std::nullopt, {}, nullptr};
-            auto tit = owner->attrs.find(0x49u /* DW_AT_type */);
+            auto tit = owner->attrs.find(0x49u );
             if (tit == owner->attrs.end() || !tit->second.has_ref)
                 return DwarfSlot{"void", std::nullopt, {}, nullptr};
             const uint64_t memo_key = (owner->off << 1) | (in_member ? 1ULL : 0ULL);
@@ -709,23 +707,23 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                 if (is_qualifier_tag(ttag)) {
                     return self(self, td, in_member, depth + 1);
                 }
-                if (ttag == 0x01u /* DW_TAG_array_type */ && in_member) {
+                if (ttag == 0x01u  && in_member) {
                     const DwarfSlot elem = self(self, td, true, depth + 1);
                     bool has_dim = false;
                     bool dim_bad = false;
                     uint64_t cnt_u = 1;
                     for (uint64_t ch_off : td->children) {
                         const RawDie &ch = dies[ch_off];
-                        if (ch.tag == 0x21u /* DW_TAG_subrange_type */) {
+                        if (ch.tag == 0x21u ) {
                             uint64_t sub_u = 0;
                             bool got_sub = false;
-                            auto cit = ch.attrs.find(0x37u /* DW_AT_count */);
+                            auto cit = ch.attrs.find(0x37u );
                             if (cit != ch.attrs.end() && cit->second.has_int) {
                                 if (cit->second.ival < 0) { dim_bad = true; break; }
                                 sub_u = static_cast<uint64_t>(cit->second.ival);
                                 got_sub = true;
                             } else {
-                                auto uit = ch.attrs.find(0x2Fu /* DW_AT_upper_bound */);
+                                auto uit = ch.attrs.find(0x2Fu );
                                 if (uit != ch.attrs.end() && uit->second.has_int) {
                                     if (uit->second.ival < -1 || uit->second.ival == INT64_MAX) {
                                         dim_bad = true;
@@ -755,18 +753,18 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     }
                     return DwarfSlot{"array", tot, {}, nullptr};
                 }
-                if (ttag == 0x0Fu /* DW_TAG_pointer_type */) {
+                if (ttag == 0x0Fu ) {
                     auto ptit = td->attrs.find(0x49u);
                     if (ptit != td->attrs.end() && ptit->second.has_ref) {
                         const RawDie *ptgt = peel_type(ptit->second.ref_off);
-                        if (ptgt && ptgt->tag == 0x15u /* DW_TAG_subroutine_type */) {
+                        if (ptgt && ptgt->tag == 0x15u ) {
                             auto sig = std::make_shared<DwarfFnSig>();
                             sig->ret = std::make_shared<DwarfSlot>(self(self, ptgt, false, depth + 1));
                             for (uint64_t ch_off : ptgt->children) {
                                 const RawDie &ch = dies[ch_off];
-                                if (ch.tag == 0x05u /* DW_TAG_formal_parameter */) {
+                                if (ch.tag == 0x05u ) {
                                     sig->params.push_back(self(self, &ch, false, depth + 1));
-                                } else if (ch.tag == 0x18u /* DW_TAG_unspecified_parameters */) {
+                                } else if (ch.tag == 0x18u ) {
                                     sig->variadic = true;
                                 }
                             }
@@ -775,27 +773,27 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     }
                     return DwarfSlot{"pointer", int64_t(addr_size), {}, nullptr};
                 }
-                if (ttag == 0x10u /* reference_type */ || ttag == 0x42u /* rvalue_reference_type */ ||
-                    ttag == 0x15u /* subroutine_type */ || ttag == 0x01u /* array_type */) {
+                if (ttag == 0x10u  || ttag == 0x42u  ||
+                    ttag == 0x15u  || ttag == 0x01u ) {
                     return DwarfSlot{"pointer", int64_t(addr_size), {}, nullptr};
                 }
-                if (ttag == 0x24u /* DW_TAG_base_type */) {
+                if (ttag == 0x24u ) {
                     std::optional<int64_t> bsz;
-                    auto sit = td->attrs.find(0x0Bu /* DW_AT_byte_size */);
+                    auto sit = td->attrs.find(0x0Bu );
                     if (sit != td->attrs.end() && sit->second.has_int && valid_dwarf_bytes(sit->second.ival))
                         bsz = sit->second.ival;
                     bool is_flt = false;
-                    auto eit = td->attrs.find(0x3Eu /* DW_AT_encoding */);
+                    auto eit = td->attrs.find(0x3Eu );
                     if (eit != td->attrs.end() && eit->second.has_int) {
-                        is_flt = (eit->second.ival == 4 /* DW_ATE_float */ ||
-                                  eit->second.ival == 3 /* DW_ATE_complex_float */);
+                        is_flt = (eit->second.ival == 4  ||
+                                  eit->second.ival == 3 );
                     }
                     std::string nm;
                     auto nit = td->attrs.find(0x03u);
                     if (nit != td->attrs.end() && nit->second.has_str) nm = nit->second.sval;
                     return DwarfSlot{is_flt ? "float" : "scalar", bsz, nm, nullptr};
                 }
-                if (ttag == 0x04u /* DW_TAG_enumeration_type */) {
+                if (ttag == 0x04u ) {
                     std::optional<int64_t> bsz;
                     auto sit = td->attrs.find(0x0Bu);
                     if (sit != td->attrs.end() && sit->second.has_int && valid_dwarf_bytes(sit->second.ival))
@@ -809,7 +807,7 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     if (nit != td->attrs.end() && nit->second.has_str) nm = nit->second.sval;
                     return DwarfSlot{"scalar", bsz, nm, nullptr};
                 }
-                if (ttag == 0x13u /* structure_type */ || ttag == 0x17u /* union_type */) {
+                if (ttag == 0x13u  || ttag == 0x17u ) {
                     std::optional<int64_t> bsz;
                     auto sit = td->attrs.find(0x0Bu);
                     if (sit != td->attrs.end() && sit->second.has_int && valid_dwarf_bytes(sit->second.ival))
@@ -834,12 +832,12 @@ bool parse_dwarf_sections(const DwarfSections &sec,
 
         for (uint64_t doff : die_order) {
             const RawDie &d = dies[doff];
-            auto decl_it = d.attrs.find(0x3Cu /* DW_AT_declaration */);
+            auto decl_it = d.attrs.find(0x3Cu );
             if (decl_it != d.attrs.end() && (decl_it->second.flag || (decl_it->second.has_int && decl_it->second.ival != 0)))
                 continue;
 
             if (d.tag == 0x13u || d.tag == 0x17u) {
-                auto sit = d.attrs.find(0x0Bu /* DW_AT_byte_size */);
+                auto sit = d.attrs.find(0x0Bu );
                 if (sit == d.attrs.end() || !sit->second.has_int || !valid_dwarf_bytes(sit->second.ival))
                     continue;
                 const bool is_un = (d.tag == 0x17u);
@@ -859,7 +857,7 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                 bool bad_rec = false;
                 for (uint64_t ch_off : d.children) {
                     const RawDie &ch = dies[ch_off];
-                    if (ch.tag != 0x0Du /* DW_TAG_member */) continue;
+                    if (ch.tag != 0x0Du ) continue;
                     std::string mnm;
                     auto mnit = ch.attrs.find(0x03u);
                     if (mnit != ch.attrs.end() && mnit->second.has_str) mnm = mnit->second.sval;
@@ -873,7 +871,7 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                     }
                     int64_t moff = 0;
                     if (!is_un) {
-                        auto loit = ch.attrs.find(0x38u /* DW_AT_data_member_location */);
+                        auto loit = ch.attrs.find(0x38u );
                         if (loit != ch.attrs.end() && loit->second.has_int) {
                             if (!valid_dwarf_bytes(loit->second.ival)) { bad_rec = true; break; }
                             moff = loit->second.ival;
@@ -886,11 +884,11 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                 for (const std::string &snm : names) {
                     out_structs[snm] = rec;
                 }
-            } else if (d.tag == 0x2Eu /* DW_TAG_subprogram */) {
+            } else if (d.tag == 0x2Eu ) {
                 std::string fnm;
-                for (uint64_t key : {uint64_t(0x6Eu) /* linkage_name */,
-                                     uint64_t(0x2007u) /* MIPS_linkage_name */,
-                                     uint64_t(0x03u) /* name */}) {
+                for (uint64_t key : {uint64_t(0x6Eu) ,
+                                     uint64_t(0x2007u) ,
+                                     uint64_t(0x03u) }) {
                     auto it = d.attrs.find(key);
                     if (it != d.attrs.end() && it->second.has_str && !it->second.sval.empty()) {
                         fnm = it->second.sval;
@@ -902,9 +900,9 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                 sig.ret = std::make_shared<DwarfSlot>(type_shape(type_shape, &d, false, 0));
                 for (uint64_t ch_off : d.children) {
                     const RawDie &ch = dies[ch_off];
-                    if (ch.tag == 0x05u /* formal_parameter */) {
+                    if (ch.tag == 0x05u ) {
                         sig.params.push_back(type_shape(type_shape, &ch, false, 0));
-                    } else if (ch.tag == 0x18u /* unspecified_parameters */) {
+                    } else if (ch.tag == 0x18u ) {
                         sig.variadic = true;
                     }
                 }
@@ -963,7 +961,7 @@ bool extract_elf_sec_bytes(std::string_view file,
     }
     const auto *raw = reinterpret_cast<const uint8_t *>(file.data() + sh_off);
     const size_t sz = static_cast<size_t>(sh_size);
-    if (sh_flags & 0x800u /* SHF_COMPRESSED */) {
+    if (sh_flags & 0x800u ) {
         const size_t chdr = is64 ? 24u : 12u;
         if (sz < chdr) {
             err = "truncated SHF_COMPRESSED header in " + std::string(sname);
@@ -975,7 +973,7 @@ bool extract_elf_sec_bytes(std::string_view file,
             err = "compressed ELF section exceeds 64 MiB: " + std::string(sname);
             return false;
         }
-        if (ctype == 1u /* ELFCOMPRESS_ZLIB */) {
+        if (ctype == 1u ) {
             std::string zerr;
             if (!pkg_io::inflate_zlib(raw + chdr, sz - chdr, out, static_cast<size_t>(usize) + 16u, zerr)) {
                 err = "corrupt zlib DWARF section " + std::string(sname) + ": " + zerr;
@@ -983,7 +981,7 @@ bool extract_elf_sec_bytes(std::string_view file,
             }
             return true;
         }
-        if (ctype == 2u /* ELFCOMPRESS_ZSTD */) {
+        if (ctype == 2u ) {
             if (!decompress_zstd_bytes(raw + chdr, sz - chdr, usize, out)) {
                 err = "cannot decompress zstd DWARF section " + std::string(sname) +
                       " (install libzstd or compile with -gz=zlib)";
@@ -1156,7 +1154,7 @@ bool parse_elf_bytes(std::string_view data, ObjectInfo &out, std::string &err) {
     int info_idx = -1, str_offs_idx = -1;
     for (size_t i = 0; i < shdrs.size(); ++i) {
         const ElfSec &s = shdrs[i];
-        if (s.type == 0 || s.type == 8 /* SHT_NOBITS */) continue;
+        if (s.type == 0 || s.type == 8 ) continue;
         const std::string sname = cstr_at(shstrtab, s.name_off);
         if (std::string *dst = dw.slot_for(sname, true, false)) {
             if (!extract_elf_sec_bytes(data, s.flags, s.off, s.size, is64, le, sname, *dst, err))
@@ -1170,7 +1168,7 @@ bool parse_elf_bytes(std::string_view data, ObjectInfo &out, std::string &err) {
         if (target_shndx < 0 || sec_buf.empty()) return;
         uint64_t total_rels = 0;
         for (const ElfSec &rs : shdrs) {
-            if ((rs.type != 4u /* SHT_RELA */ && rs.type != 9u /* SHT_REL */) ||
+            if ((rs.type != 4u  && rs.type != 9u ) ||
                 int(rs.info) != target_shndx)
                 continue;
             if (rs.off > data.size() || rs.size > data.size() - rs.off) continue;
@@ -1200,9 +1198,9 @@ bool parse_elf_bytes(std::string_view data, ObjectInfo &out, std::string &err) {
                 if (r_type == 0) continue;
                 const uint64_t sym_v = read_sym_val(rs.link, static_cast<uint32_t>(r_sym));
                 const bool wide64 = is64 &&
-                    ((e_machine == 62 && r_type == 1u /* R_X86_64_64 */) ||
-                     (e_machine == 183 && r_type == 257u /* R_AARCH64_ABS64 */) ||
-                     (e_machine == 243 && r_type == 2u /* R_RISCV_64 */));
+                    ((e_machine == 62 && r_type == 1u ) ||
+                     (e_machine == 183 && r_type == 257u ) ||
+                     (e_machine == 243 && r_type == 2u ));
                 if (wide64) {
                     if (r_off <= sec_buf.size() && 8u <= sec_buf.size() - static_cast<size_t>(r_off)) {
                         auto *dst = reinterpret_cast<uint8_t *>(sec_buf.data() + static_cast<size_t>(r_off));
@@ -1513,8 +1511,7 @@ bool parse_single_object(std::string_view data, ObjectInfo &out, std::string &er
     }
     return parse_pe_coff_bytes(data, out, err);
 }
-
-}  // namespace
+}
 
 bool inspect_object_bytes(std::string_view data, std::string_view label, ObjectInfo &out, std::string &err) {
     out = ObjectInfo{};
@@ -1642,5 +1639,4 @@ bool inspect_object_file(const std::string &path, ObjectInfo &out, std::string &
     }
     return inspect_object_bytes(data, path, out, err);
 }
-
-}  // namespace native_ffi
+}

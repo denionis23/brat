@@ -1,0 +1,48 @@
+import std.crypto
+
+fn sha(s: str) -> str {
+  return unwrap(crypto.sha256_hex(s))
+}
+
+fn mac(k: str, m: str) -> str {
+  return unwrap(crypto.hmac_sha256_hex(k, m))
+}
+
+fn main() {
+  assert(sha("a".repeat(0)) == "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855")
+  assert(sha("a".repeat(1)) == "ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb")
+  assert(sha("a".repeat(55)) == "9f4390f8d30c2dd92ec9f095b65e2b9ae9b0a925a5258e241c9f1e910f734318")
+  assert(sha("a".repeat(56)) == "b35439a4ac6f0948b6d6f9e3c6af0f5f590ce20f1bde7090ef7970686ec6738a")
+  assert(sha("a".repeat(57)) == "f13b2d724659eb3bf47f2dd6af1accc87b81f09f59f2b75e5c0bed6589dfe8c6")
+  assert(sha("a".repeat(63)) == "7d3e74a05d7db15bce4ad9ec0658ea98e3f06eeecf16b4c6fff2da457ddc2f34")
+  assert(sha("a".repeat(64)) == "ffe054fe7ae0cb6dc65c3af9b61d5209f439851db43d0ba5997337df154668eb")
+  assert(sha("a".repeat(65)) == "635361c48bb9eab14198e76ea8ab7f1a41685d6ad62aa9146d301d4f17eb0ae0")
+  assert(sha("a".repeat(119)) == "31eba51c313a5c08226adf18d4a359cfdfd8d2e816b13f4af952f7ea6584dcfb")
+  assert(sha("a".repeat(120)) == "2f3d335432c70b580af0e8e1b3674a7c020d683aa5f73aaaedfdc55af904c21c")
+  assert(sha("a".repeat(128)) == "6836cf13bac400e9105071cd6af47084dfacad4e5e302c94bfed24e013afb73e")
+  assert(sha("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad")
+  assert(mac("k".repeat(20), "m".repeat(0)) == "98588483fbb4a9279759e99cfe75c7dc56fe3a29983900aade97422e57b642f2")
+  assert(mac("k".repeat(20), "m".repeat(56)) == "82a32f727a1b0ab88b3847e50ee9057f708c00d1bdc5824628ce03257ceaf60e")
+  assert(mac("k".repeat(20), "m".repeat(64)) == "8747eb87685c1edabfc56bf0ecac02ab9ecaf155333f4fb70e6228457e419cf0")
+  assert(mac("k".repeat(63), "m".repeat(0)) == "a73e4ae46b2a9f2402fff056e156c0a25551e3db5097f9367522239bfbc2d02e")
+  assert(mac("k".repeat(63), "m".repeat(56)) == "bf60baf0a29406b1b1780f2ad7e705597b47e1c60cd97bbf6333fa209cdfc958")
+  assert(mac("k".repeat(63), "m".repeat(64)) == "cc4ba9c51317160c92f379417cc31581dce52e31bd74c82b2328871bf1e21f9e")
+  assert(mac("k".repeat(64), "m".repeat(0)) == "83026a325aaee70e36cfe607536aa1054104ad1077c36134810d4ccded1ccd3b")
+  assert(mac("k".repeat(64), "m".repeat(56)) == "62954b00cd56d4c95c6f80b8099009976316bcffc52eada7829bd724402693a1")
+  assert(mac("k".repeat(64), "m".repeat(64)) == "6c5d941ffa5c767ab48ab913e070f40807115a8478907ad61bee6f2283c72966")
+  assert(mac("k".repeat(65), "m".repeat(0)) == "41f1c4cc3107cd5b8d92460f61032902bfdb06484eef17e861b83a5012d3b7f3")
+  assert(mac("k".repeat(65), "m".repeat(56)) == "81fe40120e3231fc31fef5a3a8ad45504b5f493d18511b8b8d512c719193284e")
+  assert(mac("k".repeat(65), "m".repeat(64)) == "8b059b2d9407087766cb94a6a0bd72fcabcabf26190712bd17e1e24221b2b14a")
+  assert(mac("k".repeat(131), "m".repeat(0)) == "c68b7ace04e8bf0b01c1ed872ac04ac02cb9acb6a6d01fae07f52ff2d6c9bcee")
+  assert(mac("k".repeat(131), "m".repeat(56)) == "352b65fcca2d24ebaa5d86baf0815ad728e684cf2dff1a0d2fe8cac41f0dc8f4")
+  assert(mac("k".repeat(131), "m".repeat(64)) == "bcce03ce3bc6850efe98e63a8cadbe5920c496778bb69c5ea95da3ed31a28e14")
+  assert(mac("Jefe", "what do ya want for nothing?") == "5bdcc146bf60754e6a042426089575c75a003f089d2739839dec58b964ec3843")
+  assert(crypto.constant_time_eq("abc", "abc"))
+  assert(!crypto.constant_time_eq("abc", "abd"))
+  assert(!crypto.constant_time_eq("abc", "abcd"))
+  assert(crypto.constant_time_eq("", ""))
+  assert(len(unwrap(crypto.rand_bytes(16))) == 16)
+  assert(is_ok(crypto.rand_bytes(0)))
+  assert(!is_ok(crypto.rand_bytes(-1)))
+  assert(!is_ok(crypto.rand_bytes(9223372036854775807)))
+}

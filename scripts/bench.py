@@ -31,7 +31,6 @@ CXX = os.environ.get("BRAT_CXX") or os.path.join(ROOT, "lang", "cxx", "bin", "br
 CC = os.environ.get("CC") or shutil.which("gcc") or shutil.which("clang") or shutil.which("cc") or "cc"
 GO = os.environ.get("GO") or shutil.which("go")
 
-
 def cpu_model() -> str:
     if os.path.isfile("/proc/cpuinfo"):
         with open("/proc/cpuinfo", encoding="utf-8", errors="replace") as f:
@@ -40,7 +39,6 @@ def cpu_model() -> str:
                     return line.split(":", 1)[1].strip()
     return platform.processor() or platform.machine()
 
-
 def one_line_ver(cmd) -> str:
     try:
         r = subprocess.run(cmd, capture_output=True, text=True, timeout=10)
@@ -48,7 +46,6 @@ def one_line_ver(cmd) -> str:
         return out[0] if out else "unknown"
     except Exception:
         return "unavailable"
-
 
 def bench_cmd(cmd, runs: int, expect_stdout: str):
     times = []
@@ -61,7 +58,6 @@ def bench_cmd(cmd, runs: int, expect_stdout: str):
             raise RuntimeError(f"{cmd} printed {got!r}, expected {expect_stdout!r}")
         times.append(dt)
     return statistics.median(times), min(times)
-
 
 FIB_C = r"""
 #include <stdint.h>
@@ -482,11 +478,9 @@ def run_json(n):
 print(run_json(5000))
 """
 
-
 def fmt_cell(pair) -> str:
     m, b = pair
     return f"{m:.3f}s ({b:.3f}s)"
-
 
 def build_go(td: str, name: str, src: str) -> str:
     p_src = os.path.join(td, f"{name}.go")
@@ -495,7 +489,6 @@ def build_go(td: str, name: str, src: str) -> str:
         f.write(src)
     subprocess.run([GO, "build", "-o", p_exe, p_src], check=True)
     return p_exe
-
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
@@ -693,7 +686,6 @@ def main():
             print(f"| {n_locals} | {kb:.1f} KB | {dt_build:.2f}s |")
 
     return 0
-
 
 if __name__ == "__main__":
     sys.exit(main())

@@ -8,7 +8,6 @@
 #include "ast.h"
 
 namespace native_ffi {
-
 struct AbiMatrixResult {
     int status = 1;
     std::string json;
@@ -48,5 +47,4 @@ int ffi_gate(const std::string &entry_path,
 
 int cmd_ffi(int argc, char **argv);
 int cmd_bindgen(int argc, char **argv);
-
-}  // namespace native_ffi
+}

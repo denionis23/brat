@@ -1,10 +1,3 @@
-// Shared-library plugin ABI and handle tracking.
-//
-// A symbol or a pointer made through a symbol belongs to the library that made
-// it, so `lib_close` ends every value derived from that handle, and using one
-// afterwards is an error that names the value, the library and the line of the
-// close. When the program also declares the function (`extern fn`), the literal
-// signature in `call` is checked against that declaration.
 #pragma once
 
 #include <string>

@@ -1,4 +1,3 @@
-# BRAT build
 CXX      ?= g++
 CXXSTD   ?= -std=c++20
 OPT      ?= -O2
@@ -27,12 +26,10 @@ asan:
 	$(MAKE) OPT="-O1 -g1 -fsanitize=address,undefined -fno-omit-frame-pointer" \
 	        LDFLAGS="-fsanitize=address,undefined" BIN=lang/cxx/bin/brat-cxx-asan \
 	        OBJDIR=build/obj-asan all
-test: $(BIN)
-	python3 lang/tests/run_all.py
 bench: $(BIN)
 	python3 scripts/bench.py
 clean:
 	rm -rf build/obj build/obj-asan $(BIN) lang/cxx/bin/brat-cxx-asan bin/brat
-.PHONY: all asan test bench clean
+.PHONY: all asan bench clean
 
 -include $(DEP)

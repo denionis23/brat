@@ -1,10 +1,3 @@
-// The tree, and nothing else: no visitor, no RTTI, one allocation per node.
-//
-// Every node kind is an enumerator of its own enum, so `switch` in a pass is
-// exhaustive: with -Werror=switch a forgotten kind is a compile error, which is
-// the one property worth having from a sum type. The payload is a fixed set of
-// slots instead of a union: a node is 300-odd bytes, which keeps the whole tree
-// of a 68 KB program in a few megabytes and the allocator out of the hot path.
 #pragma once
 
 #include <cstdint>
@@ -45,6 +38,12 @@ struct Param {
     Mode mode = Mode::Ref;
     std::optional<std::string> ann;
     ExprP def;
+
+    Param() = default;
+    Param(Param &&) noexcept = default;
+    Param &operator=(Param &&) noexcept = default;
+    Param(const Param &other);
+    Param &operator=(const Param &other);
 };
 
 struct SigParam {
@@ -60,7 +59,7 @@ struct Sig {
 };
 
 struct FnDecl {
-    std::optional<std::string> name;   // empty for an anonymous closure
+    std::optional<std::string> name;
     std::vector<Param> params;
     std::vector<StmtP> body;
     std::vector<std::string> tparams;
@@ -86,13 +85,7 @@ struct ExternDecl {
     std::optional<std::string> varargs;
     bool owned = false;
     bool checked = false;
-    // `pure`, `nothrow`, `reads:<p>`, `writes:<p>` in source order: the only
-    // promise the language can make about a C function. Declared via `@contract`
-    // EFFECTS for why each of them is checked where it is checked.
     std::vector<std::string> effects;
-    // `thread:any`, `reenter:no` in source order: what the callee may do with
-    // the callback it is handed. Written on the callback parameter, stored on
-    // the declaration -- collected before the `extern fn` node.
     std::vector<std::string> contracts;
 };
 
@@ -101,18 +94,18 @@ struct Expr {
     int64_t i = 0;
     double f = 0;
     bool is_float = false;
-    bool flag = false;                 // Bool value; a `+` that a "{...}" placeholder wrote
-    std::string a;                     // name / operator / tag / field
-    std::string b;                     // method name
-    std::vector<ExprP> kids;           // operands, args, items, flat pairs
-    std::vector<std::string> names;    // struct field names
-    std::unique_ptr<FnDecl> fn;        // Closure
+    bool flag = false;
+    std::string a;
+    std::string b;
+    std::vector<ExprP> kids;
+    std::vector<std::string> names;
+    std::unique_ptr<FnDecl> fn;
 };
 
 struct Stmt {
     SK k;
-    int line = 0;                      // first token of the statement; 0 = unknown
-    std::string a;                     // binding / loop var / field / path / type
+    int line = 0;
+    std::string a;
     std::optional<std::string> ann;
     bool mut = false;
     bool konst = false;
@@ -128,21 +121,24 @@ struct Stmt {
     std::vector<FnDecl> fns;
     std::vector<Sig> sigs;
     std::vector<StructField> fields;
-    std::optional<std::string> opt1;   // trait name, error binding, use path
+    std::optional<std::string> opt1;
     ExternDecl ext;
 };
 
+ExprP clone_expr(const Expr &e);
+StmtP clone_stmt(const Stmt &s);
+FnDecl clone_fn(const FnDecl &f);
+
 struct Pat {
     PK k;
-    std::string a;                     // variant/struct tag or binding name
+    std::string a;
     ExprP lit;
     std::vector<PatP> subs;
-    std::vector<std::string> names;    // struct/map pattern field names
+    std::vector<std::string> names;
     bool mut = false;
     bool open = false;
 };
 
-// Constructors: the only place that knows how a node is filled.
 ExprP mk_num(int64_t v);
 ExprP mk_float(double v);
 ExprP mk_str(std::string v);
@@ -169,10 +165,8 @@ StmtP mk_block(std::vector<StmtP> v);
 StmtP mk_if(ExprP cond, std::vector<StmtP> then_body, std::optional<StmtP> els);
 StmtP mk_while(ExprP cond, std::vector<StmtP> body);
 
-// AST s-expression printer.
 std::string dump(const std::vector<StmtP> &prog);
 void print_expr(const Expr &e, std::string &out);
-void print_stmt(const Stmt &s, std::string &out);
 std::string pat_text(const Pat &p);
 std::string repr_f64(double v);
 
@@ -189,6 +183,23 @@ inline StmtView stmt_else_of(const Stmt &s) {
     if (!s.els) return {};
     if (s.els->k == SK::Block) return stmt_view(s.els->body);
     return {s.els.get()};
+}
+
+template <class F> void each_stmt_expr(const Stmt &s, F &&f) {
+    for (const Expr *e : {s.e1.get(), s.e2.get(), s.e3.get()})
+        if (e) f(*e);
+}
+
+template <class F> void each_child_stmt(const Stmt &s, F &&f) {
+    for (const auto *block : {&s.body, &s.body2})
+        for (const auto &c : *block)
+            if (c) f(*c);
+    if (s.els) f(*s.els);
+}
+
+template <class F> void walk_stmts(const Stmt &s, F &&f) {
+    f(s);
+    each_child_stmt(s, [&](const Stmt &c) { walk_stmts(c, f); });
 }
 
 inline bool is_decl_stmt(SK k) {

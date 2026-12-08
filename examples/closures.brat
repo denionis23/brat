@@ -1,0 +1,25 @@
+fn make_counter() {
+  let mut count = [0]
+  return fn() {
+    count[0] = count[0] + 1
+    return count[0]
+  }
+}
+
+fn main() -> i64 {
+  let next = make_counter()
+  next()
+  next()
+  print(next())
+
+  let nums = [5, 3, 8, 1, 9, 2]
+  print(nums.filter(fn(n) { return n % 2 == 1 }))
+  print(nums.map(fn(n) { return n * n }))
+  print(nums.fold(0, fn(acc, n) { return acc + n }))
+  print(nums.any(fn(n) { return n > 8 }), nums.all(fn(n) { return n > 1 }))
+
+  let mut words = ["pear", "fig", "banana", "kiwi"]
+  words.sort_by(fn(w) { return len(w) })
+  print(words)
+  return 0
+}

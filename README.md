@@ -65,7 +65,7 @@ checker covers and what it misses is in the [spec](lang/spec/SPEC.md#8-ownership
 ## Build
 
 You need `make`, a C++20 compiler and a C11 compiler. Python 3 is only used by
-the tests and the benchmark script.
+the benchmark script.
 
 ```sh
 git clone https://github.com/denionis23/brat.git && cd brat
@@ -111,15 +111,16 @@ program directory, which catches mistakes but is not a sandbox.
 ## About
 
 Most of the code was written by an AI model. I decide what the language does and
-what gets merged. It is experimental and has one maintainer. CI runs on Linux
-x86-64 (GCC, Clang, ASan, UBSan), macOS arm64 and Windows x86-64 (MinGW-w64).
+what gets merged. It is experimental and has one maintainer. CI runs the
+smoke programs on Linux x86-64 (GCC, Clang, ASan, UBSan) and builds on macOS arm64
+and Windows x86-64 (MinGW-w64).
 
 ```text
 lang/cxx/src/    compiler, C++20
 lang/engine/     runtime, C11 headers
 lang/std/        standard library
-lang/examples/   small programs, one feature each
-lang/tests/      tests
+examples/        programs to start from
+lang/tests/      smoke programs
 ```
 
 [Security](SECURITY.md), [contributing](CONTRIBUTING.md), [license](LICENSE) (Apache-2.0).

@@ -10,7 +10,6 @@
 
 namespace native_ffi {
 namespace {
-
 namespace fs = std::filesystem;
 
 static std::string trim_s(std::string_view s) { return trim_c_ws(s); }
@@ -140,8 +139,7 @@ static std::optional<std::string> lang_scalar_type(std::string_view kind, std::s
     if (kind == "struct" && !extra.empty()) return std::string(extra);
     return std::nullopt;
 }
-
-}  // namespace
+}
 
 std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
     const CDecl &cdecl_in,
@@ -419,7 +417,7 @@ std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
     const CDecl &cdecl,
     std::string_view header_name,
     std::string_view lang,
-    std::string_view /*lib*/,
+    std::string_view ,
     const TargetModel &tm) {
     struct LangStruct {
         std::string name;
@@ -592,7 +590,6 @@ std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
         return {text, notes};
     }
 
-    // Go (cgo)
     auto go_type = [&](const std::string &ct) -> std::string {
         if (ok_structs.count(ct)) return ct;
         if (ct == "char*") return "*C.char";
@@ -682,7 +679,6 @@ std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
 }
 
 std::string bindgen_rust_source(std::string_view raw_src, std::string_view path, const TargetModel &tm) {
-    // Strip `//` and `/* ... */` comments preserving newlines.
     std::string src;
     src.reserve(raw_src.size());
     for (size_t i = 0; i < raw_src.size();) {
@@ -760,12 +756,10 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
             base.erase(p, 6);
         }
         base = trim_s(base);
-        // Fat pointers (`&str`, `&[T]`, `*const str`, `*const [T]`, `&dyn T`) are two words in Rust, not a thin `ptr`.
         if (base == "&str" || base == "&mut str" || base.rfind("&[", 0) == 0 || base.rfind("&mut [", 0) == 0 ||
             base == "*str" || base == "*mut str" || base.rfind("*[", 0) == 0 || base.rfind("*mut [", 0) == 0 ||
             base.find("dyn ") != std::string::npos)
             return {"ptr", false};
-        // Inline Rust arrays `[T; N]` passed by value are not pointers.
         if (!base.empty() && base[0] == '[') return {"ptr", false};
         if (!base.empty() && (base[0] == '&' || base[0] == '*')) return {"ptr", true};
         if (kRustPrim.count(base)) return {kRustPrim.at(base), true};
@@ -785,7 +779,6 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
     std::vector<RustFn> fns;
     std::vector<std::string> skipped;
 
-    // Scan `struct Name {`
     for (size_t pos = 0; pos < src.size();) {
         size_t kw = src.find("struct", pos);
         if (kw == std::string::npos) break;
@@ -837,7 +830,6 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
         pos = end + 1;
     }
 
-    // Scan `enum Name {`
     for (size_t pos = 0; pos < src.size();) {
         size_t kw = src.find("enum", pos);
         if (kw == std::string::npos) break;
@@ -903,8 +895,6 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
     for (const auto &[nm, _] : structs) known_structs.insert(nm);
     for (const auto &[nm, _] : enums) known_enums[nm] = enum_reprs.count(nm) ? enum_reprs[nm] : "i32";
 
-    // Validate all struct fields before function mapping; dropping an unrepresentable
-    // field inside a `#[repr(C)]` struct would shift subsequent member offsets.
     std::vector<std::pair<std::string, std::vector<std::string>>> valid_structs;
     for (;;) {
         bool dropped_any = false;
@@ -943,7 +933,6 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
         }
     }
 
-    // Scan `extern "C" fn name(`
     for (size_t pos = 0; pos < src.size();) {
         size_t ex = src.find("extern", pos);
         if (ex == std::string::npos) break;
@@ -1048,6 +1037,5 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
     for (const auto &l : lines) { res += l; res.push_back('\n'); }
     return res;
 }
-
-}  // namespace native_ffi
+}
 

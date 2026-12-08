@@ -156,7 +156,11 @@ with an `else`, a `match` over variants and a `while true` without `break` count
 as leaving when each branch leaves.
 
 A default parameter value is written `b: i64 = 10`. Generic parameters are
-written `fn first<T>(v) -> i64`; they are erased, see section 17.
+written `fn first<T>(v: vec[T]) -> T`. At a call the checker infers each `T` from
+the arguments (inside `vec`, `Option` and `Result` too), checks every other use of
+the same `T` against it, and gives the call the substituted return type. A `T`
+that no typed argument fixes is `Dyn`, and inside the body every `T` is `Dyn`.
+The code is still erased, see section 17.
 
 An annotated function (`i64`, `f64`, `bool`, `vec[i64]`, `vec[f64]` and
 combinations) is compiled twice: an unboxed C function for typed callers and a
@@ -259,7 +263,7 @@ without looking at their conditions: after `if c { move s }` the value counts as
 possibly moved, and a second `if !c { move s }` is refused. Write `else` or a
 `match`. A branch that leaves the function keeps its moves to itself, so a guard
 clause works. `break` and `continue` do not leave the function: a move before
-`break` counts after the loop. A move in `try` counts in `catch`, because the
+`break` counts after the loop, not on the next iteration. A move in `try` counts in `catch`, because the
 error may come after it; put cleanup in a `defer` before the `try` instead.
 
 What is refused:
@@ -531,12 +535,18 @@ count code points.
 
 `s.split(sep)` (empty pieces kept; `s.split()` splits on whitespace runs),
 `split_once(sep)` (`[l, r]` or `None`), `lines()`, `chars()`, `trim()`, `lower()`,
-`upper()` (Unicode case mapping, `"ß".upper()` is `SS`; table version by
-`BRAT_CASE_MAP_VERSION`, 1500 or 1600), `starts_with`, `ends_with`, `contains`,
+`upper()` (simple Unicode case mapping, plus `"ß".upper()` is `SS`, `"İ".lower()` is
+`i̇` and a final `Σ` lowers to `ς`; other multi-character mappings such as `ﬁ` to `FI`
+are not applied; table version by `BRAT_CASE_MAP_VERSION`, 1500 or 1600), `starts_with`, `ends_with`, `contains`,
 `index_of(t)`, `replace(old, new)`, `repeat(n)`, `slice(a, b)` (negative counts
 from the end, out of range is clipped), `parse_int()`, `parse_float()`,
-`copy()`. `parse_int` rejects overflow (`number out of range`) and anything but
-an optionally signed decimal (`not a number`).
+`copy()`. Whitespace for `trim()`, `split()`, `parse_int()` and `parse_float()` is
+space, tab, newline, vertical tab, form feed and carriage return, and nothing
+else. The two parsers ignore it around the number. `parse_int` rejects overflow
+(`number out of range`) and anything but an optionally signed decimal
+(`not a number`). `parse_float` takes a signed decimal with optional fraction
+and exponent, and `inf`, `infinity` and `nan` in any case; a value too large
+becomes `inf`.
 
 Vectors: `push(x)` (new length), `pop()` (`None` if empty), `ins(i, x)`, `del(i)`
 (raises outside the vector), `swap(i, j)`, `first()`, `last()`, `slice(a, b)`,
@@ -552,12 +562,28 @@ Maps: `get(k)` (value or `None`), `get_or(k, d)`, `has(k)`, `set(k, x)`,
 Option and Result: `unwrap()`, `unwrap_or(d)`, `is_ok()`, `is_err()`,
 `is_some()`, `is_none()`. Channels: `send(x)`, `recv()`, `close()`.
 
-Regular expressions are an NFA matcher with ECMAScript behaviour: every repeat
-(`*`, `+`, `?`, `{m,n}`) stops taking empty iterations beyond its minimum.
-After an empty match, `re_replace` advances one character. A `+` over a body that
-can match the empty string is compiled as `{1,}` and copies the body, and nested
-copies multiply: at 13 nested levels the pattern no longer fits in 65,536
-instructions and is rejected with `bad regex pattern`; 12 levels work.
+Regular expressions run on a Pike VM: no backtracking, so no catastrophic
+patterns. The syntax is a subset of ECMAScript: literals, `.` (any code point
+except the line terminators `\n`, `\r`, U+2028 and U+2029; `[\s\S]` is any code
+point), classes `[a-z]` and `[^x]`, `\d \D \w \W \s \S` (ASCII), `\n \t \r`,
+`\b` and `\B` (ASCII word boundaries), `^` and `$` (the ends of the text), groups
+`( )` and `(?: )`, `|`, and the repeats `*`, `+`, `?`, `{m}`, `{m,}`, `{m,n}`
+(counts up to 1024), each with a lazy form (`*?`, `{m,n}?`). Anything else is
+`bad regex pattern`: lookaround, named groups, backreferences, more than 64
+groups, and any escaped letter or digit not listed (`\1`, `\x41`, `[\b]`). Escape
+punctuation with a backslash.
+
+The leftmost match wins. From one start the first alternative that matches is
+taken; greedy repeats prefer more iterations and lazy ones fewer. Every repeat
+stops taking empty iterations beyond its minimum, and each iteration clears the
+groups inside it, as in ECMAScript. A repeated group whose body can match
+nothing and that carries or holds a lazy repeat (`(a*?)*`) may stop earlier than
+in ECMAScript. `re_captures` answers the match and then each group, `""` for one
+that did not take part. After an empty match, `re_replace` advances one
+character. A `+` over a body that can match the empty string is compiled as
+`{1,}` and copies the body, and nested copies multiply: at 13 nested levels the
+pattern no longer fits in 65,536 instructions and is rejected with
+`bad regex pattern`; 12 levels work.
 
 `brat check` counts the arguments of a built-in method (`"abc".chars(1)` is
 ``method `chars` wants 0 args``) and of the callback it takes. With an unknown
@@ -571,7 +597,10 @@ unless `BRAT_FILES=1`.
 
 - `std.json`: `parse(s)` (RFC 8259, written in C), `stringify(v)`,
   `stringify_indent(v, n)`, `get_path(v, "a.b")`, `get_str`, `get_int`,
-  `get_bool` with fallbacks.
+  `get_bool` with fallbacks. `parse` also rejects what BRAT cannot hold: an integer
+  outside `i64`, a number outside `f64`, an unpaired surrogate, `\u0000`, and
+  nesting deeper than 2000 values; a repeated key keeps the last value.
+  `stringify` writes keys in code point order.
 - `std.http`: client `get`, `get_ca`, `get_follow`, `post_json`, `request`,
   `request_ex`, `request_headers`, `request_tls_ca`, keep-alive
   (`open_keep_alive`, `request_keep_alive`, `get_keep_alive`, `close_keep_alive`);
@@ -608,7 +637,10 @@ unless `BRAT_FILES=1`.
   `GH_PAT`. For a strict
   setup use `BRAT_ENV_ALLOW`.
 - `std.proc`: `run`, `run_timeout`, `status`, `output`. `execve` without a shell,
-  off unless `BRAT_EXEC=1`, narrowed by `BRAT_EXEC_ALLOW`.
+  off unless `BRAT_EXEC=1` or `BRAT_EXEC_ALLOW` is set. The list always narrows:
+  with it set, only the listed commands run, whatever `BRAT_EXEC` says. The child
+  gets the variables `env_get` would show, no input and no inherited descriptors;
+  output over 16 MiB and a run past its timeout end it with `Err`.
 
 ## 15. Command line
 
@@ -652,8 +684,10 @@ Environment:
 | `BRAT_CASE_MAP_VERSION` | `1500` (Unicode 15) or `1600` |
 | `BRAT_MOVE_RT=0` | emit without ownership drops, to bisect; leaks on purpose |
 | `BRAT_FILES=1` | lift confinement of files and SQLite to the program directory |
-| `BRAT_EXEC=1` | allow `proc_run`; `BRAT_EXEC_ALLOW` is a colon-separated allowlist; `BRAT_PROC_TIMEOUT_MS` a default timeout |
-| `BRAT_ENV_ALLOW`, `BRAT_ENV_DENY_ALL=1` | which variables `env_get` shows |
+| `BRAT_EXEC=1` | allow every `proc_run` |
+| `BRAT_EXEC_ALLOW` | the only commands `proc_run` may run: a comma-separated list, each matched exactly as written (a path matches that path, a bare name only that bare name) |
+| `BRAT_PROC_TIMEOUT_MS` | default `proc_run` timeout |
+| `BRAT_ENV_ALLOW`, `BRAT_ENV_DENY_ALL=1` | which variables `env_get` and `proc_run` children see |
 | `BRAT_RECURSION_BUDGET` | call depth cap, `1..1000000`, default 2000 |
 | `BRAT_PIN_BUDGET_BYTES` | FFI string pool cap |
 | `BRAT_THREADS` | worker threads, at most 32 |
@@ -741,10 +775,10 @@ also counts frames and checks the stack floor every 64 calls, which is the gap i
 `fib`. Code that builds strings and maps is slower than Go. JSON is fast because
 `std.json` is C.
 
-Platforms. CI runs every test on Linux x86-64 (GCC, Clang, plus an
-ASan/UBSan/LSan build), and the front end, checker, module, header and `bundle`
-tests on macOS arm64 and Windows x86-64 (MinGW-w64). Process and socket tests are
-Linux only. Big-endian and 32-bit Windows are unsupported.
+Platforms. CI builds the compiler and runs the examples and smoke programs on
+Linux x86-64 (GCC, Clang, and an ASan/UBSan/LSan build). macOS arm64 and Windows
+x86-64 (MinGW-w64) build it and run two examples. Big-endian and 32-bit Windows
+are unsupported.
 
 Isolation. File access under the program directory (`O_NOFOLLOW`), the secret
 name filter on the environment, and `proc_run` being off keep a script from
@@ -764,8 +798,10 @@ self-hosted.
   borrow.cpp, capability.cpp,    moves, borrows, arenas, race and effect rules
     caps.cpp, parfor.cpp
   ffi_cdecl.cpp, ffi_object.cpp  C headers, ELF/Mach-O/PE symbols and DWARF
-  ir.cpp                         scalar replacement of structs, range, division
-                                 and reference-count elision (at -O2)
+  ssa.cpp                        typed SSA with block parameters, verifier
+  domain.h, ir.cpp               interval, congruence and zone domains; the
+                                 analysis on the SSA: division and bounds-check
+                                 elision (-O1, -O2)
   emit.cpp                       C11 in two passes
   cc / gcc / clang / $BRAT_CC
 ```
@@ -785,9 +821,8 @@ effect passes build a summary per function (what it writes, reads, and which
 parameters it returns).
 
 `brat fmt`, `test`, `pkg`, `bindgen` and `mcp` run in the same binary on
-the same parser and checker. The tests are in `lang/tests/` and run with
-`python3 lang/tests/run_all.py`; `test_agreement.py` runs the programs in
-`lang/tests/corpus/agreement.json`.
+the same parser and checker. `lang/tests/smoke/` holds the smoke programs; each
+must exit 0, except the `own_*` negatives, which must be refused with status 1.
 
 ## 19. Known gaps
 
@@ -805,12 +840,15 @@ some are debts.
 - `move p.f` under `--no-check` is not caught at run time; `move x` is.
 - Reference cycles built across functions leak.
 - Arena values stored outside by a called function are copied, not rejected.
-- Generics are erased; there are no trait objects, macros, async, unsigned types
-  or `**`.
+- Generics are checked at calls but erased in the generated code, and a
+  callback type `fn(T) -> T` is not generic. There are no trait objects, macros,
+  async, unsigned types or `**`.
 - A named function is not a value.
 - Compile time is quadratic for very large functions, files and argument lists.
 - Parsing and checking recurse; a 1 MiB stack can be exhausted by legal input of
   about the nesting limits.
+- A `send` or `recv` in `main` that no task can ever wake, with no failed task to
+  re-raise, waits for ever; there is no deadlock detector.
 - No package registry, no cycle collector, no green threads.
 
 Not planned: lifetime annotations, a tracing garbage collector, an async runtime.

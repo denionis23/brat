@@ -6,7 +6,6 @@
 #include <set>
 
 namespace {
-
 using View = StmtView;
 constexpr View (*view)(const std::vector<StmtP> &) = &stmt_view;
 constexpr View (*else_of)(const Stmt &) = &stmt_else_of;
@@ -55,9 +54,9 @@ struct Event {
 
 struct Chan {
     std::string name;
-    std::optional<int> cap;             // a literal capacity, else nothing to prove
+    std::optional<int> cap;
     std::vector<Event> events;
-    std::vector<int> event_lines;       // one per event, 0 when unknown
+    std::vector<int> event_lines;
     std::vector<int> lines;
     bool escaped = false;
 
@@ -68,8 +67,6 @@ struct Chan {
         if (line) lines.push_back(line);
     }
 
-    // Line of the first single-scope `send` that exceeds channel capacity `cap`,
-    // or 0 if operations span multiple tasks (`spawn`) or never overflow `cap`.
     int first_blocking_send() const {
         if (!cap || events.empty() || !known()) return 0;
         const std::string &first = events.front().side;
@@ -88,7 +85,6 @@ struct Chan {
         return 0;
     }
 
-    // Exact only with no loop, no branch and no escape: otherwise counting is a guess.
     bool closed() const {
         for (const auto &e : events)
             if (e.op == "close") return true;
@@ -121,8 +117,6 @@ using Chans = std::map<std::string, Chan>;
 void collect_expr(const Expr *e, Chans &chans, const std::string &side,
                   const std::string &quant, int line);
 
-// `send` on a closed channel returns an `err` and `close` is idempotent, so
-// intra-scope ordering does not reject; only send/recv counts do.
 void collect(const View &stmts, Chans &chans, const std::string &side,
              const std::string &quant) {
     for (const Stmt *s : stmts) {
@@ -179,7 +173,7 @@ void collect(const View &stmts, Chans &chans, const std::string &side,
             collect(view(s->body), chans, side, quant);
             continue;
         default:
-            if (is_decl_stmt(s->k)) continue;   // each body is analysed on its own
+            if (is_decl_stmt(s->k)) continue;
             collect_expr(s->e1.get(), chans, side, quant, s->line);
             collect_expr(s->e2.get(), chans, side, quant, s->line);
             collect_expr(s->e3.get(), chans, side, quant, s->line);
@@ -248,7 +242,7 @@ void collect_expr(const Expr *e, Chans &chans, const std::string &side,
     }
     if (e->k == EK::Var) {
         auto it = chans.find(e->a);
-        if (it != chans.end()) it->second.escaped = true;   // `fill(ch)`, `return ch`
+        if (it != chans.end()) it->second.escaped = true;
         return;
     }
     for (const auto &k : e->kids) collect_expr(k.get(), chans, side, quant, line);
@@ -269,8 +263,6 @@ void one_body(const View &stmts, std::vector<BorrowDiag> &out) {
         ch.counted("recv", recv, recv_ok);
         if (!(send_ok && recv_ok) || !ch.known()) continue;
         const int line = ch.lines.empty() ? 0 : ch.lines.back();
-        // A send blocks only once the queue is full, and in source order the
-        // question is a prefix one, not a total one.
         if (recv > send && !ch.closed()) {
             BorrowDiag d;
             d.line = line;
@@ -285,8 +277,7 @@ void one_body(const View &stmts, std::vector<BorrowDiag> &out) {
         }
     }
 }
-
-}  // namespace
+}
 
 std::vector<BorrowDiag> session_check(const std::vector<StmtP> &body) {
     std::vector<BorrowDiag> out;

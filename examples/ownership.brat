@@ -1,0 +1,19 @@
+fn add_item(mut items: vec[str], name: str) {
+  items.push(name)
+}
+
+fn consume(buf: move str) -> i64 {
+  return len(buf)
+}
+
+fn main() -> i64 {
+  let mut items = []
+  add_item(items, "alpha")
+  add_item(items, "beta")
+  print(items)
+
+  let payload = "once"
+  let n = consume(move payload)
+  print(n)
+  return 0
+}

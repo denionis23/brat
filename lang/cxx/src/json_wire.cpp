@@ -33,9 +33,8 @@
 #endif
 
 namespace json_wire {
-
 namespace {
-
+#if defined(BRAT_JSON_RUNTIME_AVX2) || defined(BRAT_JSON_AVX2_COMPILED)
 #if defined(BRAT_JSON_RUNTIME_AVX2)
 inline bool cpu_has_avx2() {
     static const bool supported = __builtin_cpu_supports("avx2");
@@ -43,6 +42,7 @@ inline bool cpu_has_avx2() {
 }
 
 __attribute__((target("avx2")))
+#endif
 size_t avx2_scan_json_str_safe(const char *p, size_t n) {
     size_t i = 0;
     const __m256i vquote = _mm256_set1_epi8('"');
@@ -68,49 +68,14 @@ size_t avx2_scan_json_str_safe(const char *p, size_t n) {
 
 #endif
 
-inline uint32_t decode_utf8_cp(std::string_view s, size_t &i) {
-    const auto c = static_cast<unsigned char>(s[i]);
-    if (c < 0x80) { ++i; return c; }
-    if (c < 0xc2 || c > 0xf4) { ++i; return 0xfffd; }
-    const size_t n = c < 0xe0 ? 2 : c < 0xf0 ? 3 : 4;
-    if (i + n > s.size()) { i = s.size(); return 0xfffd; }
-    uint32_t cp = c & (n == 2 ? 0x1fu : n == 3 ? 0x0fu : 0x07u);
-    for (size_t k = 1; k < n; ++k) {
-        const auto cont = static_cast<unsigned char>(s[i + k]);
-        if ((cont & 0xc0u) != 0x80u) { ++i; return 0xfffd; }
-        cp = (cp << 6) | (cont & 0x3fu);
-    }
-    const uint32_t min_cp = (n == 2) ? 0x80u : (n == 3) ? 0x800u : 0x10000u;
-    if (cp < min_cp || cp > 0x10ffffu || (cp >= 0xd800u && cp <= 0xdfffu)) {
-        ++i;
-        return 0xfffd;
-    }
-    i += n;
-    return cp;
-}
-
-// Finds first index in `p[0..n)` where byte is `"`, `\`, or unsigned `< 0x20`.
-// Returns `n` if all bytes are safe unescaped JSON string characters (including valid UTF-8 >= 0x80).
 inline size_t simd_scan_json_str_safe(const char *p, size_t n) {
 #if defined(BRAT_JSON_RUNTIME_AVX2)
     if (n >= 32 && cpu_has_avx2()) return avx2_scan_json_str_safe(p, n);
+#elif defined(BRAT_JSON_AVX2_COMPILED)
+    if (n >= 32) return avx2_scan_json_str_safe(p, n);
 #endif
     size_t i = 0;
-#if defined(BRAT_JSON_AVX2_COMPILED)
-    const __m256i vquote = _mm256_set1_epi8('"');
-    const __m256i vbslash = _mm256_set1_epi8('\\');
-    const __m256i vctrl_max = _mm256_set1_epi8(0x1f);
-    while (i + 32 <= n) {
-        const __m256i v = _mm256_loadu_si256(reinterpret_cast<const __m256i *>(p + i));
-        const __m256i eq_q = _mm256_cmpeq_epi8(v, vquote);
-        const __m256i eq_b = _mm256_cmpeq_epi8(v, vbslash);
-        const __m256i is_ctrl = _mm256_cmpeq_epi8(_mm256_max_epu8(v, vctrl_max), vctrl_max);
-        const uint32_t mask = static_cast<uint32_t>(
-            _mm256_movemask_epi8(_mm256_or_si256(_mm256_or_si256(eq_q, eq_b), is_ctrl)));
-        if (mask != 0) return i + static_cast<size_t>(__builtin_ctz(mask));
-        i += 32;
-    }
-#elif defined(BRAT_JSON_SSE2)
+#if defined(BRAT_JSON_SSE2)
     const __m128i vquote = _mm_set1_epi8('"');
     const __m128i vbslash = _mm_set1_epi8('\\');
     const __m128i vctrl_max = _mm_set1_epi8(0x1f);
@@ -141,12 +106,10 @@ inline size_t simd_scan_json_str_safe(const char *p, size_t n) {
         }
         i += 16;
     }
-#else
-    // 64-bit SWAR fast scan for pure-ASCII unescaped runs
+#elif !defined(BRAT_JSON_AVX2_COMPILED)
     while (i + 8 <= n) {
         uint64_t w = 0;
         std::memcpy(&w, p + i, 8);
-        // Any high bit or <0x20 or '"' (0x22) or '\\' (0x5c):
         const uint64_t fq = w ^ 0x2222222222222222ULL;
         const uint64_t fb = w ^ 0x5c5c5c5c5c5c5c5cULL;
         const uint64_t has_q = (fq - 0x0101010101010101ULL) & ~fq & 0x8080808080808080ULL;
@@ -209,18 +172,13 @@ inline void append_utf8(std::string &out, uint32_t cp) {
         out.push_back(static_cast<char>(0x80u | (cp & 0x3fu)));
     }
 }
+}
 
-}  // namespace
-
-// Zero-copy arena JSON-RPC tape parser.
 namespace {
-
 constexpr int kMaxJsonDepth = 200;
 
 bool valid_json_utf8(std::string_view text) {
     for (size_t i = 0; i < text.size();) {
-        // Most protocol strings are ASCII. Skip whole words without alignment
-        // assumptions or reading beyond the string view.
         while (text.size() - i >= sizeof(uint64_t)) {
             uint64_t word;
             std::memcpy(&word, text.data() + i, sizeof(word));
@@ -261,7 +219,7 @@ public:
     bool run(uint32_t &out_root, std::string_view &out_err) {
         nodes_.clear();
         arena_.clear();
-        nodes_.push_back(TapeNode{});  // sentinel 0 = invalid/null
+        nodes_.push_back(TapeNode{});
         out_root = read_value();
         if (out_root == 0) {
             out_err = err_;
@@ -311,7 +269,7 @@ private:
 
     uint32_t read_string() {
         const uint32_t start_tok = static_cast<uint32_t>(at_);
-        ++at_;  // consume opening '"'
+        ++at_;
         const size_t str_start = at_;
         const size_t safe_len = simd_scan_json_str_safe(p_ + at_, n_ - at_);
         if (!valid_json_utf8(src_.substr(at_, safe_len))) {
@@ -320,15 +278,13 @@ private:
         }
         at_ += safe_len;
         if (at_ < n_ && p_[at_] == '"') {
-            // Fast path: unescaped string slice referencing `src_` directly.
             const uint32_t idx = alloc_node(JKind::StrRaw, static_cast<uint32_t>(str_start));
             nodes_[idx].raw_len = static_cast<uint32_t>(safe_len);
-            ++at_;  // closing '"'
+            ++at_;
             return idx;
         }
         if (at_ >= n_ || static_cast<unsigned char>(p_[at_]) < 0x20u) return 0;
 
-        // Slow-ish path: string has `\` escapes -> SIMD-chunk copy into `arena_`.
         const uint32_t arena_off = static_cast<uint32_t>(arena_.size());
         if (safe_len > 0) arena_.append(p_ + str_start, safe_len);
 
@@ -353,7 +309,7 @@ private:
                 at_ += run;
                 continue;
             }
-            ++at_;  // skip '\\'
+            ++at_;
             if (at_ >= n_) return 0;
             const char esc = p_[at_++];
             switch (esc) {
@@ -423,7 +379,6 @@ private:
                 return idx;
             }
         }
-        // Fallback / float parse
         char stack_buf[64];
         std::string heap_buf;
         const char *cstr = nullptr;
@@ -584,8 +539,7 @@ private:
         return 0;
     }
 };
-
-}  // namespace
+}
 
 bool JsonTape::parse(std::string_view src) {
     src_ = {};
@@ -613,7 +567,6 @@ std::string_view JsonTape::raw_json_slice(uint32_t idx) const {
     if (idx == 0 || idx >= nodes_.size()) return "null";
     const TapeNode &nd = nodes_[idx];
     if (nd.kind == JKind::StrRaw) {
-        // Include surrounding quotes from `src_`
         if (nd.raw_off > 0 && nd.raw_off + nd.raw_len < src_.size())
             return src_.substr(nd.raw_off - 1, nd.raw_len + 2);
     }
@@ -657,13 +610,12 @@ uint32_t JsonTape::get(uint32_t obj_idx, std::string_view key) const {
     while (cur != 0) {
         const uint32_t val_idx = nodes_[cur].next_sibling;
         if (val_idx == 0) break;
-        if (str_view(cur) == key) found = val_idx;  // last duplicate wins, matching std::map overwrite
+        if (str_view(cur) == key) found = val_idx;
         cur = nodes_[val_idx].next_sibling;
     }
     return found;
 }
 
-// JsonWriter implementation (SIMD string escaping + std::to_chars).
 void JsonWriter::int64(int64_t v) {
     comma_if_needed();
     char tmp[32];
@@ -713,5 +665,4 @@ void JsonWriter::write_escaped_string(std::string &out, std::string_view s) {
     }
     out.push_back('"');
 }
-
-}  // namespace json_wire
+}

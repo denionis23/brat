@@ -21,30 +21,26 @@
 #include "lexer.h"
 
 namespace {
-
 bool is_name(const Tok &t) { return t.kind == TK::Id || t.kind == TK::Kw; }
 
 std::string to_str(std::string_view v) { return std::string(v); }
 
-double parse_c_double(const char *s, char **endp) {
+double parse_c_double(const char *s) {
 #if defined(_MSC_VER)
     static _locale_t c_loc = _create_locale(LC_NUMERIC, "C");
-    return c_loc ? _strtod_l(s, endp, c_loc) : std::strtod(s, endp);
+    return c_loc ? _strtod_l(s, nullptr, c_loc) : std::strtod(s, nullptr);
 #elif defined(_WIN32)
     const char *dp = std::localeconv()->decimal_point;
     if (dp && dp[0] && !(dp[0] == '.' && dp[1] == '\0')) {
         std::string tmp(s);
         size_t dot = tmp.find('.');
         if (dot != std::string::npos) tmp.replace(dot, 1, dp);
-        char *ep = nullptr;
-        double v = std::strtod(tmp.c_str(), &ep);
-        if (endp) *endp = const_cast<char *>(s + (ep ? (ep - tmp.c_str()) : 0));
-        return v;
+        return std::strtod(tmp.c_str(), nullptr);
     }
-    return std::strtod(s, endp);
+    return std::strtod(s, nullptr);
 #else
     static locale_t c_loc = newlocale(LC_NUMERIC_MASK, "C", (locale_t)0);
-    return c_loc ? strtod_l(s, endp, c_loc) : std::strtod(s, endp);
+    return c_loc ? strtod_l(s, nullptr, c_loc) : std::strtod(s, nullptr);
 #endif
 }
 
@@ -54,7 +50,6 @@ std::string join(const std::vector<std::string> &v) {
     return out;
 }
 
-// Drops a leading ownership word and glues the rest: `mut vec[i64]` -> `vec[i64]`.
 std::optional<std::string> ann_text(std::vector<std::string> toks) {
     if (!toks.empty() && (toks[0] == "move" || toks[0] == "mut" || toks[0] == "ref")) {
         toks.erase(toks.begin());
@@ -63,12 +58,6 @@ std::optional<std::string> ann_text(std::vector<std::string> toks) {
     return join(toks);
 }
 
-// C spellings for a slot whose width BRAT already names, so a signature copied
-// out of a header is accepted as written instead of being refused for its
-// spelling. `ann_text` glues tokens, so multi-word C types are keyed by that
-// glued form. Only target-independent widths are here: C `long` is deliberately
-// absent because the data model, not the spelling, decides whether it is four
-// or eight bytes.
 const std::map<std::string, std::string> C_FFI_ALIAS = {
     {"bool", "bool"}, {"_Bool", "bool"},
     {"char", "u8"}, {"signedchar", "i8"}, {"unsignedchar", "u8"},
@@ -86,9 +75,6 @@ const std::map<std::string, std::string> C_FFI_ALIAS = {
     {"ssize_t", "i64"}, {"ptrdiff_t", "i64"}, {"intptr_t", "i64"}, {"uintptr_t", "u64"},
 };
 
-std::string trim_ann(const std::string &text) {
-    return trim_type_ann(text);
-}
 
 std::optional<std::string> canon_scalar(const std::string &ann) {
     std::string core = ann;
@@ -125,12 +111,12 @@ std::vector<std::string> split_type_list(const std::string &text) {
         if (text[i] == '(' || text[i] == '[') depth++;
         else if (text[i] == ')' || text[i] == ']') depth--;
         else if (text[i] == ',' && depth == 0) {
-            std::string part = trim_ann(text.substr(start, i - start));
+            std::string part = trim_type_ann(text.substr(start, i - start));
             if (!part.empty()) parts.push_back(part);
             start = i + 1;
         }
     }
-    std::string tail = trim_ann(text.substr(start));
+    std::string tail = trim_type_ann(text.substr(start));
     if (!tail.empty()) parts.push_back(tail);
     return parts;
 }
@@ -141,7 +127,7 @@ std::string canon_type(const std::string &ann) {
     if (ann.rfind("ptr[", 0) == 0) {
         auto close = matching_delim(ann, 3, '[', ']');
         if (close && *close + 1 == ann.size())
-            return "ptr[" + canon_type(trim_ann(ann.substr(4, *close - 4))) + "]";
+            return "ptr[" + canon_type(trim_type_ann(ann.substr(4, *close - 4))) + "]";
     }
     if (ann.rfind("fn(", 0) == 0) {
         auto close = matching_delim(ann, 2, '(', ')');
@@ -154,9 +140,9 @@ std::string canon_type(const std::string &ann) {
                 out += canon_type(part);
             }
             out += ")";
-            std::string tail = trim_ann(ann.substr(*close + 1));
+            std::string tail = trim_type_ann(ann.substr(*close + 1));
             if (tail.empty()) return out;
-            if (tail.rfind("->", 0) == 0) return out + "->" + canon_type(trim_ann(tail.substr(2)));
+            if (tail.rfind("->", 0) == 0) return out + "->" + canon_type(trim_type_ann(tail.substr(2)));
         }
     }
     size_t bracket = ann.rfind('[');
@@ -164,7 +150,7 @@ std::string canon_type(const std::string &ann) {
         std::string count = ann.substr(bracket + 1, ann.size() - bracket - 2);
         bool digits = !count.empty();
         for (char c : count) if (!std::isdigit(static_cast<unsigned char>(c))) digits = false;
-        if (digits) return canon_type(trim_ann(ann.substr(0, bracket))) + ann.substr(bracket);
+        if (digits) return canon_type(trim_type_ann(ann.substr(0, bracket))) + ann.substr(bracket);
     }
     return ann;
 }
@@ -194,8 +180,6 @@ std::optional<std::string> canon_ann(std::optional<std::string> ann) {
     return out;
 }
 
-// Names the C emitter spells into generated C as written (an `extern` symbol is
-// the library's symbol), so they have to be identifiers C can spell too.
 const std::unordered_set<std::string> C_RESERVED = {
     "auto", "break", "case", "char", "const", "continue", "default", "do",
     "double", "else", "enum", "extern", "float", "for", "goto", "if", "int",
@@ -246,9 +230,6 @@ void put_utf8(std::string &out, uint32_t cp) {
     }
 }
 
-// `\xNN`, `\uXXXX` and `\u{X...}` at s[i], where s[i] is the `x` or `u`.
-// Appends the character and leaves i on the last byte of the escape; a
-// malformed one is reported through `bad`.
 void hex_escape(std::string_view s, size_t &i, std::string &out, std::string &bad) {
     const bool is_x = s[i] == 'x';
     size_t j = i + 1;
@@ -284,8 +265,6 @@ void hex_escape(std::string_view s, size_t &i, std::string &out, std::string &ba
     i = braced ? j : j - 1;
 }
 
-// Bytes of the escape that starts at the backslash s[k]. `\u{...}` is one
-// unit, so its braces are not taken for a placeholder.
 size_t escape_len(std::string_view s, size_t k) {
     if (k + 2 < s.size() && s[k + 1] == 'u' && s[k + 2] == '{') {
         size_t j = k + 3;
@@ -316,7 +295,6 @@ std::string unescape_text(std::string_view s, std::string &bad) {
         case '}': out.push_back('}'); break;
         case 'x':
         case 'u': hex_escape(s, i, out, bad); break;
-        // Anything else stays as written, so `"\d+"` is the pattern it looks like.
         default: out.push_back('\\'); out.push_back(c);
         }
     }
@@ -329,118 +307,14 @@ std::string lower_ascii(std::string s) {
     }
     return s;
 }
-
-}  // namespace
-
-namespace {
-
-StmtP clone_stmt(const Stmt &s);
-
-// A node is owned exactly once; where the grammar needs the same expression
-// twice (`v[i] += x` reads and writes `v[i]`), it is copied here and nowhere
-// else.
-ExprP clone_expr(const Expr &e) {
-    auto c = std::make_unique<Expr>();
-    c->k = e.k;
-    c->i = e.i;
-    c->f = e.f;
-    c->is_float = e.is_float;
-    c->flag = e.flag;
-    c->a = e.a;
-    c->b = e.b;
-    c->names = e.names;
-    for (const auto &k : e.kids) c->kids.push_back(clone_expr(*k));
-    if (e.fn) {
-        auto f = std::make_unique<FnDecl>();
-        f->name = e.fn->name;
-        f->tparams = e.fn->tparams;
-        f->ret = e.fn->ret;
-        for (const auto &p : e.fn->params) {
-            Param np;
-            np.name = p.name;
-            np.mode = p.mode;
-            np.ann = p.ann;
-            if (p.def) np.def = clone_expr(*p.def);
-            f->params.push_back(std::move(np));
-        }
-        for (const auto &b : e.fn->body) f->body.push_back(clone_stmt(*b));
-        c->fn = std::move(f);
-    }
-    return c;
 }
 
+namespace {
 struct Arm {
     std::optional<Pat> pat;
     ExprP guard;
     std::vector<StmtP> body;
 };
-
-StmtP clone_stmt(const Stmt &s);
-
-StmtP clone_stmt(const Stmt &s) {
-    auto c = std::make_unique<Stmt>();
-    c->k = s.k;
-    c->line = s.line;
-    c->a = s.a;
-    c->ann = s.ann;
-    c->mut = s.mut;
-    c->konst = s.konst;
-    c->from_match = s.from_match;
-    c->pat_uncond = s.pat_uncond;
-    c->pat_arity = s.pat_arity;
-    if (s.e1) c->e1 = clone_expr(*s.e1);
-    if (s.e2) c->e2 = clone_expr(*s.e2);
-    if (s.e3) c->e3 = clone_expr(*s.e3);
-    for (const auto &b : s.body) c->body.push_back(clone_stmt(*b));
-    for (const auto &b : s.body2) c->body2.push_back(clone_stmt(*b));
-    if (s.els) c->els = clone_stmt(*s.els);
-    for (const auto &p : s.params) {
-        Param np;
-        np.name = p.name;
-        np.mode = p.mode;
-        np.ann = p.ann;
-        if (p.def) np.def = clone_expr(*p.def);
-        c->params.push_back(std::move(np));
-    }
-    c->names = s.names;
-    c->variants = s.variants;
-    c->sigs = s.sigs;
-    c->fields = s.fields;
-    c->opt1 = s.opt1;
-    c->ext.lib = s.ext.lib;
-    c->ext.name = s.ext.name;
-    c->ext.ret = s.ext.ret;
-    c->ext.varargs = s.ext.varargs;
-    c->ext.owned = s.ext.owned;
-    c->ext.checked = s.ext.checked;
-    c->ext.effects = s.ext.effects;
-    c->ext.contracts = s.ext.contracts;
-    for (const auto &f : s.fns) {
-        FnDecl nf;
-        nf.name = f.name;
-        nf.tparams = f.tparams;
-        nf.ret = f.ret;
-        for (const auto &p : f.params) {
-            Param np;
-            np.name = p.name;
-            np.mode = p.mode;
-            np.ann = p.ann;
-            if (p.def) np.def = clone_expr(*p.def);
-            nf.params.push_back(std::move(np));
-        }
-        for (const auto &b : f.body) nf.body.push_back(clone_stmt(*b));
-        c->fns.push_back(std::move(nf));
-    }
-    for (const auto &p : s.ext.params) {
-        Param np;
-        np.name = p.name;
-        np.mode = p.mode;
-        np.ann = p.ann;
-        if (p.def) np.def = clone_expr(*p.def);
-        c->ext.params.push_back(std::move(np));
-    }
-    return c;
-}
 
 class Parser {
 public:
@@ -448,8 +322,6 @@ public:
                     int init_nest_expr = 0, int init_nest_block = 0)
         : t_(lex(src, start_line)), nest_expr_(init_nest_expr), nest_block_(init_nest_block) {}
 
-    // One frame of the iterative tree walk: exactly one of the three pointers
-    // is set, and `d` is the depth of that node from the statement's root.
     struct DepthNode {
         const Stmt *s = nullptr;
         const Expr *e = nullptr;
@@ -460,9 +332,6 @@ public:
     static void push_expr(std::vector<DepthNode> &stack, const Expr &e, size_t d) {
         for (const auto &kid : e.kids)
             if (kid) stack.push_back({nullptr, kid.get(), nullptr, d + 1});
-        // A closure's FnDecl is this expression's payload, not a child
-        // node below it; counting it made this depth one greater than
-        // the canonical AST for the function body.
         if (e.fn) stack.push_back({nullptr, nullptr, e.fn.get(), d});
     }
 
@@ -476,14 +345,10 @@ public:
             if (b) stack.push_back({b.get(), nullptr, nullptr, d + 1});
         for (const auto &p : s.params)
             if (p.def) stack.push_back({nullptr, p.def.get(), nullptr, d + 1});
-        // A standalone fn's decl is the statement's payload; an impl's
-        // methods are child fn nodes below the impl statement.
         for (const auto &f : s.fns) push_fn(stack, f, s.k == SK::Impl ? d + 1 : d);
     }
 
     static void push_fn(std::vector<DepthNode> &stack, const FnDecl &f, size_t d) {
-        // A parameter is itself a tuple node in the shared tree dump, so
-        // its default expression sits two levels below the declaration.
         for (const auto &p : f.params)
             if (p.def) stack.push_back({nullptr, p.def.get(), nullptr, d + 2});
         for (const auto &b : f.body)
@@ -505,9 +370,6 @@ public:
     }
 
     void refuse_deep_tree(const std::vector<StmtP> &body) {
-        // One statement at a time, so the refusal can name the line the deepest
-        // chain starts on -- which is the line a reader needs and the only one
-        // a pass downstream would have reported.
         size_t worst = 0;
         uint32_t worst_line = 1;
         for (const auto &s : body) {
@@ -555,9 +417,6 @@ private:
     [[noreturn]] void fail(std::string msg, uint32_t ln) const { throw ParseError(std::move(msg), ln); }
     [[noreturn]] void fail(std::string msg) const { fail(std::move(msg), line()); }
 
-    // A struct name and a field name are written as `bf_<name>`, so only a name
-    // the BRAT lexer refuses matters there. A function name is the C symbol
-    // itself, so a C keyword cannot be spelled and is refused as well.
     std::string c_ident(const char *what, bool c_kw = false) {
         const Tok &t = peek();
         if (t.kind != TK::Id || (c_kw && C_RESERVED.count(std::string(t.text))))
@@ -572,6 +431,27 @@ private:
         return t_[i_++];
     }
 
+    template <class F>
+    std::vector<std::string> type_tokens(std::initializer_list<std::string_view> stops, F &&each) {
+        std::vector<std::string> toks;
+        int depth = 0;
+        for (;;) {
+            const Tok &x = peek();
+            if (x.kind == TK::Eof) break;
+            if (depth == 0 && std::find(stops.begin(), stops.end(), x.text) != stops.end()) break;
+            if (x.text == "[" || x.text == "(") depth++;
+            else if ((x.text == "]" || x.text == ")") && depth > 0) depth--;
+            each(x, depth);
+            toks.push_back(to_str(x.text));
+            step();
+        }
+        return toks;
+    }
+
+    std::vector<std::string> type_tokens(std::initializer_list<std::string_view> stops) {
+        return type_tokens(stops, [](const Tok &, int) {});
+    }
+
     Tok want(std::string_view v) {
         const Tok &c = peek();
         if (c.text != v) {
@@ -581,8 +461,6 @@ private:
         return step();
     }
 
-    // A name the program introduces. A keyword bound here could not be read
-    // back: `let if = 1` parses, `if + 1` does not.
     std::string new_name(const char *what) {
         const Tok &c = peek();
         if (c.kind == TK::Eof) fail("unexpected end of file", c.line);
@@ -600,8 +478,6 @@ private:
         return step();
     }
 
-    // The comma between two items of a list is required. Were it optional,
-    // `[1 -2]` would read as two items and parse as `[-1]`.
     void sep(std::string_view close) {
         if (at(close) || eat(",")) return;
         const Tok &item = t_[i_ - 1];
@@ -621,8 +497,6 @@ private:
 
     std::string fresh(char tag) { return std::string("@") + tag + std::to_string(++seq_); }
 
-    // A vector of one statement: a braced-init-list would try to copy the
-    // unique_ptr, so the one-element list is built by hand.
     static std::vector<StmtP> one(StmtP s) {
         std::vector<StmtP> v;
         v.push_back(std::move(s));
@@ -643,9 +517,6 @@ private:
         return nullptr;
     }
 
-
-    // Every node gets the line its statement started on, innermost first, so
-    // an error inside a nested block keeps the inner line.
     static void stamp(Stmt &s, uint32_t ln) {
         if (!s.line) s.line = static_cast<int>(ln);
         for (auto &b : s.body) stamp(*b, ln);
@@ -656,8 +527,6 @@ private:
     }
 
     std::vector<StmtP> stmt() {
-        // The line is a local: parsing the body overwrites the member, and a
-        // `for` would then be stamped with the line of its last statement.
         uint32_t ln = peek().line;
         curline_ = ln;
         std::vector<StmtP> v = stmt_inner();
@@ -666,9 +535,6 @@ private:
     }
 
     std::vector<StmtP> block() {
-        // `if { if { if { … } } }` recurses through the statement parser, so the
-        // same guard as expressions: refuse the shape instead of blowing the
-        // stack, which no `catch` would see.
         Depth guard(*this, "block");
         std::vector<StmtP> out;
         while (!at("}")) {
@@ -734,8 +600,6 @@ private:
                 step();
                 auto s = std::make_unique<Stmt>();
                 s->k = SK::Return;
-                // `return match x { p => e, ... }`: each arm that is one
-                // expression returns it.
                 if (peek().kind == TK::Kw && at("match")) return match_stmt(true);
                 if (at("}") || at(";")) {
                     eat(";");
@@ -771,8 +635,6 @@ private:
                 s->k = SK::Import;
                 const uint32_t ln = c.line;
                 s->a = dotted_path();
-                // Read on, `as http` is two expression statements and the
-                // error names an undeclared `as`.
                 if (peek().kind == TK::Id && peek().text == "as" && peek().line == ln &&
                     peek(1).kind == TK::Id && peek(1).line == ln) {
                     const std::string last = s->a.substr(s->a.rfind('.') + 1);
@@ -795,8 +657,6 @@ private:
             return one(struct_stmt());
         }
 
-        // `scope { }` is a block with a join, not a keyword: the name stays
-        // usable as an ordinary binding.
         if (c.kind == TK::Id && c.text == "scope" && next_is("{")) {
             step();
             step();
@@ -905,17 +765,7 @@ private:
             std::optional<std::string> ann;
             if (at(":")) {
                 step();
-                std::vector<std::string> toks;
-                int depth = 0;
-                for (;;) {
-                    const Tok &x = peek();
-                    if (x.kind == TK::Eof || (x.text == "=" && depth == 0)) break;
-                    if (x.text == "[" || x.text == "(") depth++;
-                    else if ((x.text == "]" || x.text == ")") && depth > 0) depth--;
-                    toks.push_back(to_str(x.text));
-                    step();
-                }
-                ann = ann_text(toks);
+                ann = ann_text(type_tokens({"="}));
             }
             want("=");
             auto e = expr();
@@ -942,17 +792,7 @@ private:
         std::optional<std::string> ann;
         if (at(":")) {
             step();
-            std::vector<std::string> toks;
-            int depth = 0;
-            for (;;) {
-                const Tok &x = peek();
-                if (x.kind == TK::Eof || (x.text == "=" && depth == 0)) break;
-                if (x.text == "[" || x.text == "(") depth++;
-                else if ((x.text == "]" || x.text == ")") && depth > 0) depth--;
-                toks.push_back(to_str(x.text));
-                step();
-            }
-            ann = ann_text(toks);
+            ann = ann_text(type_tokens({"="}));
         }
         want("=");
         auto e = expr();
@@ -1193,18 +1033,10 @@ private:
             p.mode = Mode::Ref;
             if (at(":")) {
                 step();
-                std::vector<std::string> toks;
-                int depth = 0;
                 std::optional<std::string> first;
-                for (;;) {
-                    const Tok &x = peek();
-                    if (x.kind == TK::Eof || (depth == 0 && (x.text == "," || x.text == ")"))) break;
-                    if (x.text == "[" || x.text == "(") depth++;
-                    if (x.text == "]" || x.text == ")") depth--;
+                auto toks = type_tokens({",", ")"}, [&](const Tok &x, int depth) {
                     if (!first && depth == 0 && is_name(x)) first = to_str(x.text);
-                    toks.push_back(to_str(x.text));
-                    step();
-                }
+                });
                 if (first) {
                     if (auto m = mode_of(*first)) p.mode = *m;
                 }
@@ -1238,17 +1070,7 @@ private:
             "ptr", "slice", "dyn", "chan", "fn",
         };
         auto collect_variant_ann = [&]() -> std::optional<std::string> {
-            std::vector<std::string> toks;
-            int depth = 0;
-            for (;;) {
-                const Tok &x = peek();
-                if (x.kind == TK::Eof || (depth == 0 && (x.text == "," || x.text == ")"))) break;
-                if (x.text == "[" || x.text == "(") depth++;
-                if (x.text == "]" || x.text == ")") depth--;
-                toks.push_back(to_str(x.text));
-                step();
-            }
-            return ann_text(toks);
+            return ann_text(type_tokens({",", ")"}));
         };
         std::vector<Variant> variants;
         while (!at("}")) {
@@ -1341,17 +1163,7 @@ private:
             }
             fnames.push_back(f.name);
             want(":");
-            std::vector<std::string> toks;
-            int depth = 0;
-            for (;;) {
-                const Tok &x = peek();
-                if (x.kind == TK::Eof || (depth == 0 && (x.text == "," || x.text == "}"))) break;
-                if (x.text == "[" || x.text == "(") depth++;
-                if (x.text == "]" || x.text == ")") depth--;
-                toks.push_back(to_str(x.text));
-                step();
-            }
-            f.ann = ann_text(toks);
+            f.ann = ann_text(type_tokens({",", "}"}));
             if (!f.ann || f.ann->empty())
                 fail("field '" + f.name + "' in struct " + tname + " needs a type");
             fields.push_back(std::move(f));
@@ -1373,7 +1185,7 @@ private:
         if (peek().kind == TK::Id && at("packed")) {
             if (peek(1).text == "union") fail("`packed` wants `struct`, not `union`");
             if (peek(1).text == "struct") {
-                step();          // `extern packed struct`: no padding, 1-byte alignment
+                step();
                 packed = true;
             }
         }
@@ -1386,17 +1198,7 @@ private:
                 StructField f;
                 f.name = c_ident(is_union ? "extern union field" : "extern struct field");
                 want(":");
-                std::vector<std::string> toks;
-                int depth = 0;
-                for (;;) {
-                    const Tok &x = peek();
-                    if (x.kind == TK::Eof || (depth == 0 && (x.text == "," || x.text == "}"))) break;
-                    if (x.text == "[" || x.text == "(") depth++;
-                    if (x.text == "]" || x.text == ")") depth--;
-                    toks.push_back(to_str(x.text));
-                    step();
-                }
-                f.ann = canon_ann(ann_text(toks));
+                f.ann = canon_ann(ann_text(type_tokens({",", "}"})));
                 fields.push_back(std::move(f));
                 eat(",");
             }
@@ -1427,21 +1229,16 @@ private:
         return node;
     }
 
-    // Recognized function effect annotations.
     static bool is_effect(std::string_view w) {
         return w == "pure" || w == "nothrow" || w == "reads" || w == "writes" || w == "borrows";
     }
 
-    // Recognized `@contract` annotations on `extern fn`.
     static const std::vector<std::pair<std::string, std::vector<std::string>>> &contracts() {
         static const std::vector<std::pair<std::string, std::vector<std::string>>> kTable{
             {"thread", {"same", "any"}}, {"reenter", {"yes", "no"}}};
         return kTable;
     }
 
-    // `fn(i64)->i64frobnicate(x)` -- a trailing `word(value)` that is not a
-    // contract is a typo, and a typo that became part of a type name would reach
-    // the C prototype. Empty when the tail is a plausible type.
     static std::string unknown_contract(const std::string &ann) {
         if (ann.rfind("fn(", 0) != 0) return {};
         if (ann.find("->") == std::string::npos) return {};
@@ -1481,9 +1278,6 @@ private:
         return colon == std::string::npos ? eff : eff.substr(0, colon) + "(" + eff.substr(colon + 1) + ")";
     }
 
-    // `pure nothrow writes(buf)`: parsed and validated at the same stage as in
-    // a contradictory declaration is refused with one
-    // message by both. A promise that cannot hold is a refusal, not a warning.
     std::vector<std::string> effects_of(const std::string &name, const std::vector<Param> &params,
                                         bool owned, bool checked,
                                         const std::optional<std::string> &ret) {
@@ -1508,8 +1302,6 @@ private:
                     fail("`" + word + "(" + arg_name + ")` names no parameter of " + name +
                          " (params: " + (list.empty() ? "none" : list) + ")");
                 }
-                // An effect on an `i64` is a promise about nothing: the callee
-                // has no address to reach through it.
                 std::string ann;
                 for (const auto &p : params)
                     if (p.name == arg_name) ann = p.ann.value_or("");
@@ -1553,9 +1345,6 @@ private:
         for (const auto &eff : out)
             if (std::count(out.begin(), out.end(), eff) > 1)
                 fail("`" + effect_text(eff) + "` declared twice on " + name);
-        // A contract belongs on the callback parameter: at the end of the
-        // declaration it would be read as the start of the next statement, and
-        // the diagnostic would be about a name that does not exist.
         for (const auto &[word, values] : contracts())
             if (peek().kind == TK::Id && to_str(peek().text) == word)
                 fail("`" + word + "(...)` is written on the callback parameter of " + name +
@@ -1563,10 +1352,6 @@ private:
         return out;
     }
 
-    // The callback contracts, matched as literal suffixes for the same reason
-    // Canonical annotations have no spaces
-    // in them (`fn()->none` followed by `thread(same)` reads
-    // `fn()->nonethread(same)`), so a word boundary cannot be recovered.
     std::vector<std::string> take_contracts(const std::string &name, std::vector<Param> &params) {
         std::vector<std::string> out;
         for (auto &p : params) {
@@ -1652,10 +1437,8 @@ private:
         }
     }
 
-    // Take exactly one result type. The old collector read until a keyword
-    // it knew, so a following statement became part of the annotation:
-    // `-> bool` before `print(x)` was the type `boolprint(x)`.
     void take_type_toks(std::vector<std::string> &toks) {
+        Depth nest(*this, "type");
         if (peek().kind == TK::Id && (is_effect(peek().text) || is_contract(peek().text))) return;
         while (at("move") || at("ref") || at("mut")) toks.push_back(to_str(step().text));
         if (peek().kind == TK::Eof || at("{") || at("}") || at(";") || at(",") || at(")") || at("]"))
@@ -1785,16 +1568,7 @@ private:
         while (!at(")") && peek().kind != TK::Eof) {
             if (allow_varargs && at("..")) {
                 step();
-                std::vector<std::string> toks;
-                int depth = 0;
-                while (peek().kind != TK::Eof && !(depth == 0 && (at(",") || at(")")))) {
-                    const Tok &x = peek();
-                    if (x.text == "[" || x.text == "(") depth++;
-                    if (x.text == "]" || x.text == ")") depth--;
-                    toks.push_back(to_str(x.text));
-                    step();
-                }
-                varargs = ann_text(toks);
+                varargs = ann_text(type_tokens({",", ")"}));
                 eat(",");
                 continue;
             }
@@ -1806,21 +1580,14 @@ private:
             p.name = new_name("parameter");
             if (at(":")) {
                 step();
-                std::vector<std::string> toks;
-                int depth = 0;
                 std::optional<std::string> first;
-                for (;;) {
-                    const Tok &x = peek();
-                    if (x.kind == TK::Eof || (depth == 0 && (x.text == "," || x.text == ")" || x.text == "="))) break;
-                    if (x.text == "[" || x.text == "(") depth++;
-                    if (x.text == "]" || x.text == ")") depth--;
-                    if (allow_varargs && depth == 0 && is_effect(x.text))
+                auto toks = type_tokens({",", ")", "="}, [&](const Tok &x, int depth) {
+                    if (depth != 0) return;
+                    if (allow_varargs && is_effect(x.text))
                         fail("`" + to_str(x.text) + "` is an effect of " + p.name +
                              ", not a parameter type");
-                    if (!first && depth == 0 && is_name(x)) first = to_str(x.text);
-                    toks.push_back(to_str(x.text));
-                    step();
-                }
+                    if (!first && is_name(x)) first = to_str(x.text);
+                });
                 if (first) {
                     if (auto m = mode_of(*first)) p.mode = *m;
                 }
@@ -1843,7 +1610,6 @@ private:
         }
         return {std::move(out), std::move(varargs)};
     }
-
 
     std::optional<Pat> pattern() {
         const Tok c = peek();
@@ -1916,7 +1682,6 @@ private:
             auto p = std::make_unique<Pat>();
             p->k = PK::Lit;
             p->lit = expand_str(std::string(c.text.substr(1, c.text.size() - 2)), c.line);
-            // The literal's own line: `line()` is already the token after it.
             check_nul(*p->lit, c.line);
             return p;
         }
@@ -1990,19 +1755,13 @@ private:
         }
     }
 
-    // One pattern becomes a chain of `if`s over the temporary `tm`. A plain
-    // binding becomes a block. `rest` is what a failed test falls through to.
     StmtP build_if(const std::string &tm, Pat pat, std::vector<StmtP> body, StmtP rest,
                    ExprP guard) {
-        // A wildcard with a guard is one `if`: nothing else tests the value.
         if (pat.k == PK::Wild) {
             if (guard) return mk_if(std::move(guard), std::move(body), std::move(rest));
             if (body.size() == 1) return std::move(body[0]);
             return mk_block(std::move(body));
         }
-        // A guard on a real pattern tests first, and falls through to the same
-        // `rest` the pattern itself falls through to; the copy is what makes the
-        // two owners of that shape independent.
         const bool had_guard = static_cast<bool>(guard);
         if (guard) {
             std::vector<StmtP> wrapped;
@@ -2111,6 +1870,15 @@ private:
         return nullptr;
     }
 
+    static constexpr size_t kMaxMatchCopies = 1u << 12;
+
+    static size_t rest_copies(const Pat &p) {
+        size_t n = 0;
+        for (const auto &sp : p.subs)
+            if (sp->k != PK::Bind && sp->k != PK::Wild) n += 1 + rest_copies(*sp);
+        return n;
+    }
+
     std::vector<StmtP> match_stmt(bool arms_return = false) {
         uint32_t ml = peek().line;
         want("match");
@@ -2143,7 +1911,6 @@ private:
                 arm.body = block();
                 want("}");
             } else {
-                // `1 => match a { 1 => match a { ...`: a block in all but its braces.
                 Depth guard(*this, "block");
                 arm.body = stmt();
                 if (arms_return && arm.body.size() == 1 && arm.body[0]->k == SK::Expr)
@@ -2155,6 +1922,12 @@ private:
         want("}");
         if (arms.empty()) fail("match needs arms");
         check_exhaustive(arms, ml);
+
+        size_t copies = 1;
+        for (const auto &a : arms) {
+            copies *= 1 + (a.guard && a.pat ? 1 : 0) + (a.pat ? rest_copies(*a.pat) : 0);
+            if (copies > kMaxMatchCopies) fail("match is too large to lower", ml);
+        }
 
         const std::string tm = fresh('m');
         StmtP node;
@@ -2257,7 +2030,6 @@ private:
             std::vector<std::pair<std::string, std::pair<std::vector<const Pat *>, bool>>> seen;
         };
         std::vector<Tags> owners;
-        // Tags that two enums share: an arm for one covers it in either.
         std::vector<std::string> shared;
         bool has_wild = false;
         for (const auto &a : arms) {
@@ -2382,37 +2154,30 @@ private:
         }
     }
 
-
-    // The grammar is recursive (`f(g(h(...)))`, `((((1))))`), and the text comes
-    // from a file or an editor. Deep nesting is a stack overflow, which is a
-    // SIGSEGV: it cannot be caught, so it has to be refused here instead. 256
-    // levels is far past anything hand-written and far under the smallest stack.
     static constexpr int kMaxNest = 200;
 
-    // Every pass after the parser walks the AST recursively, so an unbounded
-    // left-deep chain (`1+1+...+1`) would overflow the call stack even though
-    // its delimiter nesting is 1. Bound expression tree height explicitly.
     static constexpr size_t kMaxTreeDepth = 1000;
     int nest_expr_ = 0;
     int nest_block_ = 0;
 
-    // A chain that no bracket bounds: `- - - x`, `!!!x`, `move move x`, `else if`
-    // after `else if`. The parser recurses once per link and the tree check
-    // above runs when it is back, so 50,000 minus signs were a SIGSEGV here and
-    // not an error there. No chain it refuses would have passed that check.
     int tall_ = 0;
-    struct Tall {
+    struct Links {
         Parser &p;
-        explicit Tall(Parser &self) : p(self) {
+        int n = 0;
+        explicit Links(Parser &self) : p(self) {}
+        ~Links() { p.tall_ -= n; }
+        void add() {
+            ++n;
             if (++p.tall_ > static_cast<int>(kMaxTreeDepth)) {
                 p.fail("expression tree too deep (limit " + std::to_string(kMaxTreeDepth) + ")", p.line());
             }
         }
-        ~Tall() { --p.tall_; }
     };
 
-    // A type nests with brackets, and nothing bounded it: 20,000 levels of
-    // `vec[` overflowed the stack of the checker.
+    struct Tall : Links {
+        explicit Tall(Parser &self) : Links(self) { add(); }
+    };
+
     std::optional<std::string> ann_text(const std::vector<std::string> &toks) const {
         int depth = 0;
         for (const std::string &t : toks) {
@@ -2425,8 +2190,6 @@ private:
         return ::ann_text(toks);
     }
 
-    // `break` and `continue` leave the innermost loop of the function being
-    // parsed: a loop counts one up, a function body starts again at zero.
     int loops_ = 0;
     struct LoopScope {
         int &n;
@@ -2455,8 +2218,10 @@ private:
 
     ExprP or_expr() {
         auto e = lor_expr();
+        Links chain(*this);
         while (at("or")) {
             step();
+            chain.add();
             e = mk_or(std::move(e), lor_expr());
         }
         return e;
@@ -2464,8 +2229,10 @@ private:
 
     ExprP lor_expr() {
         auto e = land_expr();
+        Links chain(*this);
         while (at("||")) {
             step();
+            chain.add();
             e = mk_bin("||", std::move(e), land_expr());
         }
         return e;
@@ -2473,8 +2240,10 @@ private:
 
     ExprP land_expr() {
         auto e = cmp_expr();
+        Links chain(*this);
         while (at("&&")) {
             step();
+            chain.add();
             e = mk_bin("&&", std::move(e), cmp_expr());
         }
         return e;
@@ -2493,8 +2262,10 @@ private:
 
     ExprP cmp_expr() {
         auto e = bitor_expr();
+        Links chain(*this);
         while (const char *op = cmp_op(peek().text)) {
             step();
+            chain.add();
             e = mk_bin(op, std::move(e), bitor_expr());
         }
         return e;
@@ -2502,8 +2273,10 @@ private:
 
     ExprP bitor_expr() {
         auto e = bitxor_expr();
+        Links chain(*this);
         while (peek().text == "|") {
             step();
+            chain.add();
             e = mk_bin("|", std::move(e), bitxor_expr());
         }
         return e;
@@ -2511,8 +2284,10 @@ private:
 
     ExprP bitxor_expr() {
         auto e = bitand_expr();
+        Links chain(*this);
         while (peek().text == "^") {
             step();
+            chain.add();
             e = mk_bin("^", std::move(e), bitand_expr());
         }
         return e;
@@ -2520,8 +2295,10 @@ private:
 
     ExprP bitand_expr() {
         auto e = shift_expr();
+        Links chain(*this);
         while (peek().text == "&") {
             step();
+            chain.add();
             e = mk_bin("&", std::move(e), shift_expr());
         }
         return e;
@@ -2529,11 +2306,13 @@ private:
 
     ExprP shift_expr() {
         auto e = add_expr();
+        Links chain(*this);
         for (;;) {
             std::string_view t = peek().text;
             if (t != "<<" && t != ">>") break;
             const char *op = t == "<<" ? "<<" : ">>";
             step();
+            chain.add();
             e = mk_bin(op, std::move(e), add_expr());
         }
         return e;
@@ -2541,11 +2320,13 @@ private:
 
     ExprP add_expr() {
         auto e = mul_expr();
+        Links chain(*this);
         for (;;) {
             std::string_view t = peek().text;
             if (t != "+" && t != "-") break;
             const char *op = t == "+" ? "+" : "-";
             step();
+            chain.add();
             e = mk_bin(op, std::move(e), mul_expr());
         }
         return e;
@@ -2553,11 +2334,13 @@ private:
 
     ExprP mul_expr() {
         auto e = un_expr();
+        Links chain(*this);
         for (;;) {
             std::string_view t = peek().text;
             if (t != "*" && t != "/" && t != "%") break;
             const char *op = t == "*" ? "*" : (t == "/" ? "/" : "%");
             step();
+            chain.add();
             e = mk_bin(op, std::move(e), un_expr());
         }
         return e;
@@ -2575,8 +2358,6 @@ private:
             step();
             Tall link(*this);
             Depth nest(*this, "expression");
-            // The digits of the minimum do not fit on their own. A literal with
-            // something after it (`.`, `[`, `(`, `?`) goes the usual way.
             if (t == "-" && peek().kind == TK::Num && !next_is(".") && !next_is("[") &&
                 !next_is("(") && !next_is("?")) {
                 const Tok lit = peek();
@@ -2600,20 +2381,22 @@ private:
 
     ExprP post_expr() {
         auto e = prim_expr();
+        Links chain(*this);
         for (;;) {
             if (at("?")) {
+                chain.add();
                 step();
                 e = mk_quest(std::move(e));
             } else if (at("[")) {
+                chain.add();
                 step();
                 auto ix = expr();
                 want("]");
                 e = mk_idx(std::move(e), std::move(ix));
             } else if (at("(")) {
-                // Disallowed chained indexing call: `v[0](10)` is two
-                // arguments of the enclosing call, not a call of a value.
                 fail("a call needs a name, a function value is not first class", peek().line);
             } else if (at(".")) {
+                chain.add();
                 step();
                 std::string meth = to_str(want_id("method or field name").text);
                 if (at("(")) {
@@ -2644,10 +2427,6 @@ private:
         }
     }
 
-    // `par for x in v reduce(op, unit) { return e }`. The loop body lives in the
-    // node's FnDecl, so the closure machinery can emit it unchanged; `i` carries
-    // the line, because a diagnostic about the fold needs one and an expression
-    // has no line field of its own.
     ExprP par_for(int line_no) {
         LoopScope fresh(*this, false);
         want("for");
@@ -2787,9 +2566,6 @@ private:
         return false;
     }
 
-    // `"a{x}b"` becomes `("bin" "+" ("rstr" "a") ("bin" "+" x ("rstr" "b")))`.
-    // A placeholder that does not parse as a whole expression stays text, which
-    // is what keeps JSON templates working.
     ExprP expand_str(const std::string &raw, uint32_t line) {
         const uint32_t first_line = line;
         auto unescape = [first_line](std::string_view text) {
@@ -2804,8 +2580,6 @@ private:
             std::string text;
             ExprP sub;
         };
-        // Match braces once; scanning from every unmatched opening to the
-        // end makes this quadratic in the length of one string literal.
         std::unordered_map<size_t, std::pair<size_t, int>> matches;
         struct Opening {
             size_t pos;
@@ -2843,7 +2617,7 @@ private:
         std::vector<Part> parts;
         std::string buf;
         size_t i = 0;
-        size_t counted = 0;  // newlines before this offset are already in `line`
+        size_t counted = 0;
         while (i < raw.size()) {
             if (raw[i] == '\\' && i + 1 < raw.size()) {
                 const size_t n = escape_len(raw, i);
@@ -2854,8 +2628,6 @@ private:
             const size_t len = utf8_len(static_cast<unsigned char>(raw[i]));
             if (raw[i] == '{') {
                 auto match = matches.find(i);
-                // Past the parser's nesting bound a candidate cannot become
-                // an expression; trying every enclosing level is quadratic.
                 if (match != matches.end() && match->second.second <= kMaxNest) {
                     const size_t j = match->second.first;
                     std::string inner = unescape(raw.substr(i + 1, j - 1 - (i + 1)));
@@ -2891,8 +2663,6 @@ private:
         return node;
     }
 
-    // A `{...}` that stayed literal but looks like a failed placeholder is
-    // reported: JSON has a top-level colon and is left alone, so is `{}`.
     void note_stray(const std::string &text) {
         std::string body = text;
         while (!body.empty() && (body.front() == ' ' || body.front() == '\t')) body.erase(body.begin());
@@ -2933,8 +2703,6 @@ private:
         return 4;
     }
 
-    // `line` is where the placeholder sits in the file: a closure inside it
-    // has statements, and they report errors under their own line.
     ExprP sub_expr(const std::string &text, uint32_t line) const {
         try {
             Parser p(text, line, nest_expr_, nest_block_);
@@ -2946,53 +2714,30 @@ private:
         }
     }
 
-    // An integer literal used to wrap: `99999999999999999999` was
-    // 7766279631452241919 and `18446744073709551616` was 0. A decimal literal
-    // has to fit i64 (`min_ok` lets the digits of the minimum through, for the
-    // literal that has its minus in front); hex, octal and binary are 64 bits
-    // read as two's complement, so `0xFFFFFFFFFFFFFFFF` is -1.
     static ExprP num_val(std::string_view tok, uint32_t line, bool min_ok) {
         std::string t(tok);
-        for (size_t j = 0; j < t.size();) {
-            if (t[j] == '_') t.erase(j, 1); else j++;
-        }
+        std::erase(t, '_');
         const auto wide = [&]() -> ParseError {
             return ParseError("integer literal `" + std::string(tok) + "` needs more than 64 bits", line);
         };
         if (t.size() > 2 && t[0] == '0') {
-            char pfx = static_cast<char>(t[1] | 0x20);
-            if (pfx == 'x') {
+            const char pfx = static_cast<char>(t[1] | 0x20);
+            const unsigned bits = pfx == 'x' ? 4 : pfx == 'b' ? 1 : pfx == 'o' ? 3 : 0;
+            if (bits) {
                 uint64_t v = 0;
                 for (size_t j = 2; j < t.size(); ++j) {
-                    char ch = t[j];
-                    uint64_t d = (ch >= '0' && ch <= '9') ? static_cast<uint64_t>(ch - '0')
-                               : (ch >= 'a' && ch <= 'f') ? static_cast<uint64_t>(ch - 'a' + 10)
-                                                          : static_cast<uint64_t>(ch - 'A' + 10);
-                    if (v >> 60) throw wide();
-                    v = (v << 4) | d;
-                }
-                return mk_num(static_cast<int64_t>(v));
-            }
-            if (pfx == 'b') {
-                uint64_t v = 0;
-                for (size_t j = 2; j < t.size(); ++j) {
-                    if (v >> 63) throw wide();
-                    v = (v << 1) | static_cast<uint64_t>(t[j] - '0');
-                }
-                return mk_num(static_cast<int64_t>(v));
-            }
-            if (pfx == 'o') {
-                uint64_t v = 0;
-                for (size_t j = 2; j < t.size(); ++j) {
-                    if (v >> 61) throw wide();
-                    v = (v << 3) | static_cast<uint64_t>(t[j] - '0');
+                    const char ch = t[j];
+                    const uint64_t d = ch <= '9' ? static_cast<uint64_t>(ch - '0')
+                                                 : static_cast<uint64_t>((ch | 0x20) - 'a' + 10);
+                    if (v >> (64 - bits)) throw wide();
+                    v = (v << bits) | d;
                 }
                 return mk_num(static_cast<int64_t>(v));
             }
         }
         if (t.find('.') != std::string::npos || t.find('e') != std::string::npos
             || t.find('E') != std::string::npos) {
-            return mk_float(parse_c_double(t.c_str(), nullptr));
+            return mk_float(parse_c_double(t.c_str()));
         }
         const uint64_t top = static_cast<uint64_t>(INT64_MAX) + (min_ok ? 1u : 0u);
         uint64_t v = 0;
@@ -3008,10 +2753,6 @@ private:
     }
 
     static void check_nul(const Expr &root, uint32_t line) {
-        // Iterative for the same reason the depth bound exists: `"a"+"b"+...`
-        // is a left-deep Bin chain, so the recursive form of this walk reached
-        // one frame per term and crashed the front end on a file it had already
-        // tokenised. A stack of pointers costs one heap vector per literal.
         std::vector<const Expr *> stack{&root};
         while (!stack.empty()) {
             const Expr &e = *stack.back();
@@ -3031,71 +2772,10 @@ private:
         }
     }
 };
-
-}  // namespace
+}
 
 ParseOut parse(std::string_view src, uint32_t start_line) {
     Parser p(src, start_line);
     return p.run();
 }
 
-StmtP clone_stmt_header(const Stmt &s) {
-    auto c = std::make_unique<Stmt>();
-    c->k = s.k;
-    c->line = s.line;
-    c->a = s.a;
-    c->ann = s.ann;
-    c->mut = s.mut;
-    c->konst = s.konst;
-    if (s.konst && s.e1) c->e1 = clone_expr(*s.e1);
-    if (s.k == SK::Pub && !s.body.empty()) {
-        c->body.push_back(clone_stmt_header(*s.body.front()));
-        return c;
-    }
-    for (const auto &p : s.params) {
-        Param np;
-        np.name = p.name;
-        np.mode = p.mode;
-        np.ann = p.ann;
-        if (p.def) np.def = clone_expr(*p.def);
-        c->params.push_back(std::move(np));
-    }
-    c->names = s.names;
-    c->variants = s.variants;
-    c->sigs = s.sigs;
-    c->fields = s.fields;
-    c->opt1 = s.opt1;
-    c->ext.lib = s.ext.lib;
-    c->ext.name = s.ext.name;
-    c->ext.ret = s.ext.ret;
-    c->ext.varargs = s.ext.varargs;
-    c->ext.owned = s.ext.owned;
-    c->ext.checked = s.ext.checked;
-    c->ext.effects = s.ext.effects;
-    c->ext.contracts = s.ext.contracts;
-    for (const auto &p : s.ext.params) {
-        Param np;
-        np.name = p.name;
-        np.mode = p.mode;
-        np.ann = p.ann;
-        if (p.def) np.def = clone_expr(*p.def);
-        c->ext.params.push_back(std::move(np));
-    }
-    for (const auto &f : s.fns) {
-        FnDecl nf;
-        nf.name = f.name;
-        nf.tparams = f.tparams;
-        nf.ret = f.ret;
-        for (const auto &p : f.params) {
-            Param np;
-            np.name = p.name;
-            np.mode = p.mode;
-            np.ann = p.ann;
-            if (p.def) np.def = clone_expr(*p.def);
-            nf.params.push_back(std::move(np));
-        }
-        // Body intentionally omitted: signature-only header stub for incremental checking.
-        c->fns.push_back(std::move(nf));
-    }
-    return c;
-}
