@@ -77,7 +77,7 @@ bool seq_ok(std::string_view s, size_t i, size_t n, uint32_t min_cp) {
     }
     if (cp < min_cp) return false;
     if (cp > 0x10FFFF) return false;
-    return !(cp >= 0xD800 && cp <= 0xDFFF);
+    return cp < 0xD800 || cp > 0xDFFF;
 }
 
 std::string stray_message(std::string_view src, size_t i) {

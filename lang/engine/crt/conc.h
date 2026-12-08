@@ -983,7 +983,16 @@ BFN_HOT void vfieldset_ic(Val s, const char *k, Val v, BFieldIC *ic) {
     BRAT_CTR_UNLOCK_OBJ(m);
     vrelease1(old);
 }
+#if defined(BRAT_HAS_VTAB_DISP) || defined(BRAT_RT_SHARED) || defined(BRAT_HAS_VCALL_ANY)
 BFN Val vcall_any(Val fn, Vec *a);
+#else
+BFN Val vcall_any(Val fn, Vec *a) {
+    (void)fn;
+    (void)a;
+    vraise("not callable");
+    return vunwind;
+}
+#endif
 BFN Val vfold(Val obj, Val init, Val fn) {
     Vec *w = vvec_of_m(obj, "fold");
     if (verr_pending()) { vrc_dec(init); vrc_dec(fn); return vunwind; }

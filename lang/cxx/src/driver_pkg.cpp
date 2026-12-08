@@ -57,17 +57,27 @@
 #include "pkg_io.h"
 #include "version.h"
 
+template <typename... Parts>
+static std::string str_cat(const Parts &...parts) {
+    std::string out;
+    out.reserve((std::string_view(parts).size() + ... + size_t{0}));
+    (out.append(std::string_view(parts)), ...);
+    return out;
+}
+
 static bool native_pkg_name(std::string_view value) {
     const size_t slash = value.find('/');
     if (slash == std::string_view::npos || value.find('/', slash + 1) != std::string_view::npos)
         return false;
-    auto part_ok = [](std::string_view part) {
-        if (part.empty() || part.size() > 64 ||
-            !((part.front() >= 'A' && part.front() <= 'Z') ||
-              (part.front() >= 'a' && part.front() <= 'z'))) return false;
-        for (char c : part)
-            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                  (c >= '0' && c <= '9') || c == '_' || c == '-')) return false;
+    auto is_alpha = [](char ch) {
+        return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+    };
+    auto part_ok = [&](std::string_view part) {
+        if (part.empty() || part.size() > 64 || !is_alpha(part.front())) return false;
+        for (char ch : part) {
+            const bool allowed = is_alpha(ch) || (ch >= '0' && ch <= '9') || ch == '_' || ch == '-';
+            if (!allowed) return false;
+        }
         return !pkg_archive::is_win_device(ascii_lower(part));
     };
     return part_ok(value.substr(0, slash)) && part_ok(value.substr(slash + 1));
@@ -173,11 +183,14 @@ static bool native_package_file(std::string_view value) {
     if (value.size() < 6 || value.size() > 128 || value.find('/') != std::string_view::npos ||
         value.find('\\') != std::string_view::npos || value.substr(value.size() - 5) != ".brat")
         return false;
-    if (!((value[0] >= 'A' && value[0] <= 'Z') || (value[0] >= 'a' && value[0] <= 'z') ||
-          (value[0] >= '0' && value[0] <= '9'))) return false;
-    for (char c : value.substr(0, value.size() - 5))
-        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-              (c >= '0' && c <= '9') || c == '_' || c == '.' || c == '-')) return false;
+    auto is_alnum_ascii = [](char ch) {
+        return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z') || (ch >= '0' && ch <= '9');
+    };
+    if (!is_alnum_ascii(value[0])) return false;
+    for (char ch : value.substr(0, value.size() - 5)) {
+        const bool allowed = is_alnum_ascii(ch) || ch == '_' || ch == '.' || ch == '-';
+        if (!allowed) return false;
+    }
     const std::string_view stem = value.substr(0, std::min(value.size() - 5, value.find('.')));
     return !pkg_archive::is_win_device(ascii_lower(stem));
 }
@@ -253,7 +266,7 @@ static bool native_validate_lock(const json_wire::JsonTape &tape, std::string &e
                     return false;
                 }
                 if (!pkg_archive::lower_hex_sha(digest)) {
-                    error = archive + " has an invalid SHA-256 for " + rel;
+                    error = str_cat(archive, " has an invalid SHA-256 for ", rel);
                     return false;
                 }
                 const std::string file_key = ascii_lower(rel);
@@ -278,7 +291,7 @@ static bool native_validate_lock(const json_wire::JsonTape &tape, std::string &e
                     const std::string rel(tape.str_view(cs));
                     if (rel.size() < 3 || rel.substr(rel.size() - 2) != ".c" ||
                         !pkg_archive::valid_archive_relpath(rel, archive) || tape.get(files_node, rel) == 0) {
-                        error = archive + " lists untracked or non-.c source " + rel;
+                        error = str_cat(archive, " lists untracked or non-.c source ", rel);
                         return false;
                     }
                 }
@@ -545,9 +558,8 @@ static bool verify_archive_c_sources(const std::string &archive,
         error = "no C compiler found (set BRAT_CC)";
         return false;
     }
-    zig = std::filesystem::path(cc_parts[0]).filename().string().starts_with("zig") &&
-          !(cc_parts.size() >= 2 && cc_parts[1] == "cc");
     const bool zig_any = std::filesystem::path(cc_parts[0]).filename().string().starts_with("zig");
+    zig = zig_any && (cc_parts.size() < 2 || cc_parts[1] != "cc");
     if (!target.empty() && !zig_any) {
         error = "--target needs zig cc";
         return false;
@@ -595,7 +607,7 @@ static bool verify_archive_c_sources(const std::string &archive,
             const std::string mrel = rel.substr(0, rel.size() - 9) + ".brat";
             const auto mit = archive_data.find(mrel);
             if (mit == archive_data.end()) {
-                error = "missing module " + mrel + " for " + rel;
+                error = str_cat("missing module ", mrel, " for ", rel);
                 return false;
             }
             if (!native_ffi::verify_bratbind_bytes(mit->second, bytes, target, obj_map, rel, error))
@@ -647,7 +659,7 @@ static bool native_load_archive_files(const json_wire::JsonTape &tape, uint32_t 
         const std::string rel(tape.str_view(key));
         std::string body, why;
         if (!native_read_vendor_file(vendor, rel, body, why)) {
-            error = "verify " + rel + ": " + why;
+            error = str_cat("verify ", rel, ": ", why);
             return false;
         }
         if (sha256_hex(body) != tape.str_view(hash)) {
@@ -695,7 +707,7 @@ static bool native_verify_c_sources(const json_wire::JsonTape &tape, uint32_t it
                 const std::string full = prefix + rel;
                 if (rel.size() < 3 || !rel.ends_with(".c") || !data.contains(full) ||
                     !pkg_archive::valid_archive_relpath(full, archive)) {
-                    error = who + "invalid c_source " + rel;
+                    error = str_cat(who, "invalid c_source ", rel);
                     return false;
                 }
                 declared.insert(full);
@@ -1460,7 +1472,7 @@ static bool native_pkg_search(
         latest_error = "package dependency graph exceeds native resolver limits";
         return false;
     }
-    const NativePkgRequirement requirement = pending.front();
+    const NativePkgRequirement &requirement = pending.front();
     std::vector<NativePkgRequirement> rest(pending.begin() + 1, pending.end());
     if (std::find(requirement.ancestry.begin(), requirement.ancestry.end(),
                   requirement.name) != requirement.ancestry.end()) {
@@ -1594,14 +1606,12 @@ static bool native_pkg_search(
             bool invalid = malformed;
             for (const auto &[dep, constraint] : sorted) {
                 if (!native_pkg_name(dep)) {
-                    latest_error = requirement.name + "@" + version +
-                                   " has an invalid dependency " + dep;
+                    latest_error = str_cat(requirement.name, "@", version, " has an invalid dependency ", dep);
                     invalid = true;
                     break;
                 }
                 if (!native_pkg_constraint(constraint)) {
-                    latest_error = requirement.name + "@" + version +
-                                   " has an invalid dependency " + dep + "@" + constraint;
+                    latest_error = str_cat(requirement.name, "@", version, " has an invalid dependency ", dep, "@", constraint);
                     invalid = true;
                     break;
                 }
@@ -1762,8 +1772,7 @@ static bool native_archive_lock_data(const json_wire::JsonTape &old_tape,
                                      std::string &data, std::string &error) {
     std::set<std::string> replacing;
     for (const auto &it : plan) {
-        const std::string low = ascii_lower(it.archive);
-        replacing.insert(std::move(low));
+        replacing.insert(ascii_lower(it.archive));
     }
     std::vector<uint32_t> kept;
     if (old_exists) {
@@ -2398,6 +2407,7 @@ static int native_pkg_update(int argc, char **argv) {
             constraints[name].push_back("=" + std::string(lock_tape.str_view(version)));
     }
     std::vector<NativePkgRequirement> pending;
+    pending.reserve(roots.size());
     for (const std::string &root : roots) pending.push_back({root, "*", {}});
     std::map<std::string, NativePkgSelection> resolved, chosen;
     std::string latest_error;
@@ -2665,9 +2675,10 @@ static bool parse_pkg_target_args(int argc, char **argv, int start,
     pos_out.clear();
     auto safe_triple = [](std::string_view t) {
         if (t.empty() || t.size() > 128 || t.front() == '-') return false;
-        for (char c : t) {
-            const auto u = static_cast<unsigned char>(c);
-            if (!(std::isalnum(u) || c == '-' || c == '_' || c == '.')) return false;
+        for (char ch : t) {
+            const auto uch = static_cast<unsigned char>(ch);
+            const bool allowed = std::isalnum(uch) || ch == '-' || ch == '_' || ch == '.';
+            if (!allowed) return false;
         }
         return true;
     };

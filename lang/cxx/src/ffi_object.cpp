@@ -865,8 +865,12 @@ bool parse_dwarf_sections(const DwarfSections &sec,
                         mnm = "anon" + std::to_string(anon_k++);
                         auto mtit = ch.attrs.find(0x49u);
                         if (mtit != ch.attrs.end() && mtit->second.has_ref) {
-                            for (const auto &pn : names)
-                                typedef_struct_names.try_emplace(mtit->second.ref_off, pn + "__" + mnm);
+                            for (const auto &pn : names) {
+                                std::string synth = pn;
+                                synth += "__";
+                                synth += mnm;
+                                typedef_struct_names.try_emplace(mtit->second.ref_off, std::move(synth));
+                            }
                         }
                     }
                     int64_t moff = 0;
@@ -1218,8 +1222,7 @@ bool parse_elf_bytes(std::string_view data, ObjectInfo &out, std::string &err) {
 
     apply_rela_to(info_idx, dw.debug_info);
     apply_rela_to(str_offs_idx, dw.debug_str_offsets);
-    if (!parse_dwarf_sections(dw, out.dwarf_fns, out.dwarf_structs, err)) return false;
-    return true;
+    return parse_dwarf_sections(dw, out.dwarf_fns, out.dwarf_structs, err);
 }
 
 bool parse_macho_bytes(std::string_view data, ObjectInfo &out, std::string &err) {
@@ -1324,8 +1327,7 @@ bool parse_macho_bytes(std::string_view data, ObjectInfo &out, std::string &err)
             merge_sym(out.symbols, nm, defined, exported, kind.empty() ? "notype" : kind, 0);
         }
     }
-    if (!parse_dwarf_sections(dw, out.dwarf_fns, out.dwarf_structs, err)) return false;
-    return true;
+    return parse_dwarf_sections(dw, out.dwarf_fns, out.dwarf_structs, err);
 }
 
 bool parse_pe_coff_bytes(std::string_view data, ObjectInfo &out, std::string &err) {
@@ -1580,7 +1582,10 @@ bool inspect_object_bytes(std::string_view data, std::string_view label, ObjectI
             ObjectInfo sub;
             std::string sub_err;
             if (!parse_single_object(member, sub, sub_err)) {
-                err = "corrupt member in archive " + path + ": " + sub_err;
+                err = "corrupt member in archive ";
+                err += path;
+                err += ": ";
+                err += sub_err;
                 return false;
             }
             if (!any_member) {

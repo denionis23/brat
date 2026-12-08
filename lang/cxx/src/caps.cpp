@@ -3,6 +3,7 @@
 #include "builtins.h"
 
 #include <algorithm>
+#include <cstdint>
 #include <map>
 #include <optional>
 #include <set>
@@ -45,7 +46,7 @@ std::vector<Mode> modes_of(const FnDecl &f) {
     return m;
 }
 
-enum Cap { kNone = 0, kRead = 1, kMoved = 2, kWrite = 3, kTop = 4 };
+enum Cap : std::uint8_t { kNone = 0, kRead = 1, kMoved = 2, kWrite = 3, kTop = 4 };
 
 int join(int a, int b) {
     if (a == b) return a;
@@ -706,7 +707,8 @@ struct Walk {
                         (e && e->k == EK::Idx && elem_copy(st, e->kids[0].get()));
         const bool number = is_numeric_ann(ann) || numeric(st, e);
         auto place = place_of(e);
-        if (!place || !is_alias(e) || root_name(st.place(*place)) != name) {
+        const bool alias = e != nullptr && place.has_value() && is_alias(e);
+        if (!alias || root_name(st.place(*place)) != name) {
             st.forget(name);
             st.anns.erase(name);
             st.muts.erase(name);
@@ -721,7 +723,7 @@ struct Walk {
             if (number) st.nums.insert(name);
             return;
         }
-        if (!place || !is_alias(e)) {
+        if (!alias) {
             if (s.konst) st.consts.insert(name);
             return;
         }

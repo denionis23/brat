@@ -430,7 +430,7 @@ static void mentions_str(const std::string &s, std::set<std::string> &acc) {
     for (size_t i = 0; i + 1 < s.size(); i++) {
         if (s[i] != '{') continue;
         size_t j = i + 1;
-        if (j >= s.size() || !(std::isalpha(static_cast<unsigned char>(s[j])) || s[j] == '_')) {
+        if (j >= s.size() || (!std::isalpha(static_cast<unsigned char>(s[j])) && s[j] != '_')) {
             continue;
         }
         while (j < s.size() && (std::isalnum(static_cast<unsigned char>(s[j])) || s[j] == '_')) j++;
@@ -501,8 +501,7 @@ static bool contains_arena_expr(const ExprP &ep) {
     for (const auto &k : ep->kids) {
         if (contains_arena_expr(k)) return true;
     }
-    if (ep->fn && contains_arena_stmts(ep->fn->body)) return true;
-    return false;
+    return ep->fn && contains_arena_stmts(ep->fn->body);
 }
 
 static bool contains_arena_stmt(const Stmt &s) {
@@ -1163,8 +1162,8 @@ struct FnTyper {
         if (arity_and_arena && !msg.starts_with("arena: ") &&
             !msg.starts_with("non-exhaustive match:") &&
             !msg.starts_with("variant `") &&
-            !(msg.starts_with("method `") && msg.find(" wants ") != std::string::npos &&
-              msg.find(" args") != std::string::npos)) return;
+            (!msg.starts_with("method `") || msg.find(" wants ") == std::string::npos ||
+             msg.find(" args") == std::string::npos)) return;
         errs.push_back(TypeErr{line, msg});
     }
 
@@ -1436,7 +1435,7 @@ struct FnTyper {
         const size_t want = e.b == "fold" ? 2 : 1;
         if ((want == 1 && !one.count(e.b)) || e.kids.size() != want + 1) return;
         const bool untyped = ot.k == Ty::Dyn || ot.k == Ty::Tag;
-        if (ot.k != Ty::Vec && !(untyped && !sigs.count("__impl__." + e.b))) return;
+        if (ot.k != Ty::Vec && (!untyped || sigs.count("__impl__." + e.b))) return;
         const Expr &cb = *e.kids[want];
         size_t have = want;
         if (cb.k == EK::Closure && cb.fn) {
@@ -1721,6 +1720,7 @@ Ty FnTyper::expr(const Expr &e) {
     case EK::None: return Ty::of(Ty::None);
     case EK::VecLit: {
         std::vector<Ty> ts;
+        ts.reserve(e.kids.size());
         for (const auto &k : e.kids) ts.push_back(expr(*k));
         Ty t = Ty::dyn();
         if (!ts.empty()) {
@@ -2011,7 +2011,7 @@ Ty FnTyper::expr(const Expr &e) {
             if (arg.k == Ty::None) return fb;
             const std::optional<Ty> wrapped = wrapper_payload(arg);
             const bool valid = wrapped.has_value();
-            const Ty pay = wrapped.value_or(Ty::dyn());
+            Ty pay = wrapped.value_or(Ty::dyn());
             if (!valid) {
                 note("`unwrap_or` wants Option or Result, got " + type_name(arg));
                 return Ty::dyn();
@@ -2019,7 +2019,6 @@ Ty FnTyper::expr(const Expr &e) {
             if (pay.k == Ty::Dyn) return fb;
             if (fb.k != Ty::Dyn && !type_ok(pay, fb)) {
                 note("arg 2 of `unwrap_or`: want " + type_name(pay) + ", got " + type_name(fb));
-                return pay;
             }
             return pay;
         }
@@ -2303,7 +2302,7 @@ Ty FnTyper::meth(const Ty &ot, const std::string &name, const std::vector<ExprP>
             if (name == "unwrap") {
                 if (n != 0) note("method `unwrap` wants 0 args");
                 if (recv.k == Ty::Option || recv.k == Ty::Result) return *recv.inner;
-                if (auto p = enum_payload(recv)) return *p;
+                if (auto p = enum_payload(recv)) return p;
                 return std::nullopt;
             }
             if (name == "unwrap_or") {
@@ -2315,7 +2314,7 @@ Ty FnTyper::meth(const Ty &ot, const std::string &name, const std::vector<ExprP>
                 if (recv.k == Ty::None) return fb;
                 const std::optional<Ty> wrapped = wrapper_payload(recv);
                 const bool valid = wrapped.has_value();
-                const Ty pay = wrapped.value_or(Ty::dyn());
+                Ty pay = wrapped.value_or(Ty::dyn());
                 if (!valid) return std::nullopt;
                 if (pay.k == Ty::Dyn) return fb;
                 if (fb.k != Ty::Dyn && !type_ok(pay, fb)) {
@@ -2373,7 +2372,7 @@ Ty FnTyper::meth(const Ty &ot, const std::string &name, const std::vector<ExprP>
     }
     const size_t n = args.size() - start;
     const size_t want = sig->args.size();
-    if (n != want && !(sig->flex && n == want - 1)) {
+    if (n != want && (!sig->flex || n != want - 1)) {
         note("method `" + name + "` wants " + std::to_string(want) + " args");
         return Ty::dyn();
     }
@@ -2550,8 +2549,8 @@ Ty FnTyper::slice_call(const std::string &name, const std::vector<ExprP> &kids,
     }
     if (name == "slice_of_struct") {
         const Expr &sn = at(2);
-        if (!(sn.k == EK::Str && g_structs && g_structs->count(sn.a) &&
-              !(g_native_structs && g_native_structs->count(sn.a)))) {
+        if (sn.k != EK::Str || !g_structs || !g_structs->count(sn.a) ||
+            (g_native_structs && g_native_structs->count(sn.a))) {
             note(sn.k != EK::Str ? "slice_of_struct wants a struct name as a string literal"
                                  : "slice_of_struct: " + sn.a + " is not an extern struct");
             return Ty::wrap(Ty::Slice, Ty::dyn());
@@ -2587,8 +2586,8 @@ Ty FnTyper::slice_call(const std::string &name, const std::vector<ExprP> &kids,
     }
     if (name == "slice_of_ptr") {
         const Expr &kind = at(2);
-        if (!(kind.k == EK::Str && (kind.a == "i64" || kind.a == "i32" || kind.a == "f64" ||
-                                    kind.a == "f32" || kind.a == "u8"))) {
+        if (kind.k != EK::Str || (kind.a != "i64" && kind.a != "i32" && kind.a != "f64" &&
+                                  kind.a != "f32" && kind.a != "u8")) {
             note("slice_of_ptr: kind must be the literal \"i64\", \"i32\", \"f64\", "
                  "\"f32\" or \"u8\"");
             return Ty::wrap(Ty::Slice, Ty::dyn());
@@ -2971,7 +2970,7 @@ void FnTyper::stmt(const Stmt &s) {
         declare(s.a, 0);
         for (const Expr *b : {s.e1.get(), s.e2.get()}) {
             Ty t = expr(*b);
-            if (!(t.k == Ty::Int || t.k == Ty::Bool || t.k == Ty::Dyn)) {
+            if (t.k != Ty::Int && t.k != Ty::Bool && t.k != Ty::Dyn) {
                 note("forrange bound: want i64, got " + type_name(t));
             }
         }

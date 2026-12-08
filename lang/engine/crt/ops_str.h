@@ -26,18 +26,16 @@ BFN int utf8_valid(const char *s, bint n) {
 }
 
 static Val vstr_c_checked(const char *s, const char *null_msg, const char *bad_msg) {
-    size_t n = 0;
     if (!s) { vraise(null_msg); return vnil(); }
-    while (n <= BRAT_MAX_STR && s[n]) n++;
+    size_t n = strnlen(s, BRAT_MAX_STR + 1);
     if (n > BRAT_MAX_STR) { vraise("out of memory"); return vnil(); }
     if (!utf8_valid(s, (bint)n)) { vraise(bad_msg); return vnil(); }
     return vstrn(s, (bint)n);
 }
 
 static const char *_verror_text(const char *msg) {
-    size_t n = 0;
     if (!msg) return "";
-    while (n <= BRAT_MAX_STR && msg[n]) n++;
+    size_t n = strnlen(msg, BRAT_MAX_STR + 1);
     if (n > BRAT_MAX_STR || !utf8_valid(msg, (bint)n))
         return "invalid utf-8 in error message";
     return msg;
@@ -333,7 +331,7 @@ BFN_HOT Val vat_cstr_ic(Val a, const char *k, size_t klen, BFieldIC *ic) {
     if (a.tag == V_STRUCT) {
         Map *m = a.as.map;
         BRAT_CTR_LOCK_OBJ(m);
-        Val *o = map_get_ic(m, k, ic);
+        Val *o = map_get_ic_n(m, k, klen, ic);
         if (o) {
             Val r = vrc_inc(*o);
             BRAT_CTR_UNLOCK_OBJ(m);
@@ -520,8 +518,8 @@ descend:
         vfmt_emit_(cur.as.b ? "true" : "false", cur.as.b ? 4 : 5, &out, fp, &n);
         break;
     case V_INT: {
-        bint ln = snprintf(tmp, sizeof tmp, BINT_FMT, (bint)cur.as.ival);
-        vfmt_emit_(tmp, ln, &out, fp, &n);
+        char *p = _bi64_fmt(cur.as.ival, tmp + sizeof tmp);
+        vfmt_emit_(p, (bint)((tmp + sizeof tmp) - p), &out, fp, &n);
         break;
     }
     case V_FLOAT: {
@@ -683,8 +681,6 @@ BFN void vcb_check(Val r) {
     exit(1);
 }
 
-BFN bint veq(Val a, Val b);
-
 BFN int vcmp_int_double(double d, bint i) {
     if (d != d) return 1;
     if (d >= 9223372036854775808.0) return 1;
@@ -742,6 +738,13 @@ typedef struct {
 
 BFN bint veq(Val a, Val b) {
     if (a.tag == V_INT && b.tag == V_INT) return a.as.ival == b.as.ival;
+    if (a.tag == V_STR && b.tag == V_STR) {
+        if (a.sso && b.sso) return memcmp(&a, &b, sizeof(Val)) == 0;
+        size_t la = vstr_len_fast(&a), lb = vstr_len_fast(&b);
+        if (la != lb) return 0;
+        const char *sa = vstr_c(&a), *sb = vstr_c(&b);
+        return sa == sb || memcmp(sa, sb, la) == 0;
+    }
     if (a.tag == V_FLOAT && b.tag == V_FLOAT) return a.as.fval == b.as.fval;
     if (a.tag == V_BOOL && b.tag == V_BOOL) return a.as.b == b.as.b;
     if (a.tag == V_NIL && b.tag == V_NIL) return 1;
@@ -1131,9 +1134,6 @@ BFN int vcontains(Val c, Val x) {
     vraise("in of non-container"); return 0;
 }
 
-BFN bint vsprint_len_q(Val v, bint q);
-BFN bint vsprint_q(Val v, char *o, bint q);
-
 BFN Val vnum0(Val v) {
     if (v.tag == V_BOOL) return vint(v.as.b ? 1 : 0);
     return v;
@@ -1152,7 +1152,14 @@ BFN const char *vtxt(Val v) {
         memcpy(b, vstr_c(&v), sl + 1);
         return b;
     }
-    if (v.tag == V_INT) { snprintf(b, 512, BINT_FMT, (bint)v.as.ival); return b; }
+    if (v.tag == V_INT) {
+        char num[24];
+        char *p = _bi64_fmt(v.as.ival, num + sizeof num);
+        size_t ln = (size_t)((num + sizeof num) - p);
+        memcpy(b, p, ln);
+        b[ln] = '\0';
+        return b;
+    }
     if (v.tag == V_FLOAT) { snprintf(b, 512, "%s", vfmt_double(v.as.fval)); return b; }
     bint nn = vsprint_len_q(v, 0);
     if (verr_pending()) return "";
@@ -1176,6 +1183,21 @@ static Val vadd_slow(Val a, Val b);
 BFN_HOT Val vadd(Val a, Val b) {
     if (a.tag == V_INT && b.tag == V_INT)
         return vint((bint)((uint64_t)a.as.ival + (uint64_t)b.as.ival));
+    if (a.tag == V_STR && b.tag == V_STR) {
+        size_t la = vstr_len_fast(&a), lb = vstr_len_fast(&b);
+        if (la + lb <= BRAT_SSO_MAX) {
+            Val r;
+            memset(&r, 0, sizeof(r));
+            r.tag = V_STR;
+            r.sso = 1;
+            r.imm = 1;
+            char *dst = (char *)&r + 1;
+            if (la) memcpy(dst, vstr_c(&a), la);
+            if (lb) memcpy(dst + la, vstr_c(&b), lb);
+            ((unsigned char *)&r)[15] = (unsigned char)(BRAT_SSO_MAX - (la + lb));
+            return r;
+        }
+    }
     if (a.tag == V_FLOAT && b.tag == V_FLOAT)
         return vfloat(a.as.fval + b.as.fval);
     return vadd_slow(a, b);
@@ -1201,7 +1223,7 @@ static Val vadd_slow(Val a, Val b) {
         }
         if (la > BRAT_MAX_STR || lb > BRAT_MAX_STR - la) { vraise("out of memory"); return vunwind; }
 
-        char *out = (char *)balloc(la + lb + 1);
+        char *out = (char *)balloc_raw(la + lb + 1);
         memcpy(out, sa, la);
         memcpy(out + la, sb, lb);
         out[la + lb] = 0;
@@ -1238,7 +1260,7 @@ static Val vadd_self_slow(Val a, Val b) {
         if (la > BRAT_MAX_STR || lb > BRAT_MAX_STR - la) { vraise("out of memory"); return vunwind; }
         size_t need = la + lb + 1;
         size_t cap = need < 32 ? 32 : (need <= SIZE_MAX / 2 ? need * 2 : need);
-        char *out = (char *)balloc(cap);
+        char *out = (char *)balloc_raw(cap);
         if (la) memcpy(out, vstr_c(&a), la);
         if (lb) memcpy(out + la, sb, lb);
         out[la + lb] = '\0';
@@ -1299,7 +1321,7 @@ BFN_HOT Val vadd_self(Val a, Val b) {
             size_t la = (size_t)h->len;
             size_t lb = vstr_len_fast(&b);
             if ((size_t)h->cap > la && lb < (size_t)h->cap - la &&
-                ((uintptr_t)sb < (uintptr_t)a.as.str || (uintptr_t)sb > (uintptr_t)(a.as.str + la))) {
+                (b.sso || (uintptr_t)sb < (uintptr_t)a.as.str || (uintptr_t)sb > (uintptr_t)(a.as.str + la))) {
                 if (lb) memcpy(a.as.str + la, sb, lb);
                 a.as.str[la + lb] = '\0';
                 h->len = (bint)(la + lb);
@@ -1605,17 +1627,7 @@ BFN Val vat(Val a, Val i) {
     vraise("index of non-indexable"); return vunwind;
 }
 
-static BTLS int _verr_pending;
-static BTLS int _verr_exc;
 
-BFN_HOT int verr_pending(void) { return _verr_pending; }
-BFN_HOT int bverr_unlikely(void) {
-#if defined(__GNUC__) || defined(__clang__)
-    return __builtin_expect(_verr_pending, 0);
-#else
-    return _verr_pending;
-#endif
-}
 BFN Val verr_take(void) {
     Val e = vunwind;
     vunwind = vnil();
@@ -1680,7 +1692,6 @@ BFN Val varity(bint want, const Vec *args) {
     vraise(m);
     return vunwind;
 }
-static Val vown_copy(Val v);
 BFN void vraisev(Val v) {
     int saved = barena_depth;
     barena_depth = 0;

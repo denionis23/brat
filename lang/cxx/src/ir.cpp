@@ -353,7 +353,8 @@ bool Engine::merge(State &dst, const State &src, bool widen) {
     }
     if (rel) {
         Zone j = Zone::join(dst.z, src.z);
-        nw.z = widen ? Zone::widen(dst.z, std::move(j)) : std::move(j);
+        if (widen) nw.z = Zone::widen(dst.z, std::move(j));
+        else nw.z = std::move(j);
     }
     if (nw == dst) return false;
     dst = std::move(nw);

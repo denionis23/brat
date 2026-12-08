@@ -877,7 +877,13 @@ int cmd_doc(int argc, char **argv) {
                 it.pub = true;
                 it.has_packed = true;
                 it.packed = is_packed;
-                it.signature = "extern " + kw + " " + node->a + " { " + flds + " }";
+                it.signature = "extern ";
+                it.signature += kw;
+                it.signature += ' ';
+                it.signature += node->a;
+                it.signature += " { ";
+                it.signature += flds;
+                it.signature += " }";
                 it.line = ln;
                 it.doc = doc;
                 dm.items.push_back(std::move(it));
@@ -1078,7 +1084,8 @@ int cmd_test(int argc, char **argv) {
         if (a == "--") continue;
         if (a == "--help" || a == "-h") { print_cli_usage(stdout); return 0; }
         if (a == "-j" || a == "--jobs") {
-            if (i + 1 >= argc || !parse_jobs(argv[++i], jobs)) {
+            ++i;
+            if (i >= argc || !parse_jobs(argv[i], jobs)) {
                 std::fprintf(stderr, "brat test: invalid job count (want 1..256)\n");
                 return 2;
             }
@@ -1189,7 +1196,8 @@ bool has_arena_block_tokens(std::string_view src) {
         for (size_t i = 0; i + 1 < toks.size(); ++i) {
             if (toks[i].text == "arena" && toks[i + 1].text == "{") return true;
         }
-    } catch (...) {
+    } catch (const std::exception &) {
+        return false;
     }
     return false;
 }
@@ -1364,10 +1372,10 @@ int cmd_emit_c(int argc, char **argv) {
 
 static bool safe_dist_target(const std::string &target) {
     if (target.empty() || target == "." || target == "..") return false;
-    for (unsigned char c : target) {
-        if (!((c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') ||
-              (c >= '0' && c <= '9') || c == '_' || c == '-' || c == '.'))
-            return false;
+    for (unsigned char ch : target) {
+        const bool allowed = (ch >= 'a' && ch <= 'z') || (ch >= 'A' && ch <= 'Z') ||
+                             (ch >= '0' && ch <= '9') || ch == '_' || ch == '-' || ch == '.';
+        if (!allowed) return false;
     }
     return true;
 }
@@ -1709,6 +1717,7 @@ int cmd_dist(int argc, char **argv) {
             flatten(set, true);
             source_has_libs = !codegen::extern_libs(set.flat).empty();
         } catch (const std::exception &) {
+            source_has_libs = false;
         }
 
         std::string name = stem;

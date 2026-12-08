@@ -38,9 +38,6 @@
 #define _WIN32_WINNT 0x0600
 #endif
 #include <windows.h>
-#ifdef cdecl
-#undef cdecl
-#endif
 #else
 #include <dlfcn.h>
 #if defined(__linux__) && defined(__GLIBC__)
@@ -262,12 +259,21 @@ static ExternDecl clone_extern_decl(const ExternDecl &src) {
     return dst;
 }
 
+template <typename... Parts>
+static std::string str_cat(const Parts &...parts) {
+    std::string out;
+    out.reserve((std::string_view(parts).size() + ... + size_t{0}));
+    (out.append(std::string_view(parts)), ...);
+    return out;
+}
+
 static void collect_top_decls(const std::vector<StmtP> &stmts, BratFfiSurface &surf) {
     for (const auto &sp : stmts) {
         if (!sp) continue;
         const Stmt &s = *sp;
         if (s.k == SK::ExternStruct) {
             std::vector<std::pair<std::string, std::string>> fields;
+            fields.reserve(s.fields.size());
             for (const auto &f : s.fields) fields.emplace_back(f.name, f.ann.value_or("i64"));
             surf.structs[s.a] = std::move(fields);
             if (s.opt1 && *s.opt1 == "union") surf.unions.insert(s.a);
@@ -340,18 +346,18 @@ struct CheckReport {
 
 static bool same_callback_sig(std::string_view brat_ann,
                               std::string_view ctype,
-                              const CDecl &cdecl,
+                              const CDecl &decl,
                               const std::set<std::string> &struct_ok,
                               const TargetModel &tm,
                               std::string &why_out);
 
 static bool same_type_check(std::string_view btype_raw,
                             std::string_view ctype_raw,
-                            const CDecl &cdecl,
+                            const CDecl &decl,
                             const std::set<std::string> &struct_ok,
                             const TargetModel &tm) {
     std::string btype = trim_c_ws(btype_raw);
-    auto rc = resolve_c_type(&cdecl, ctype_raw, tm);
+    auto rc = resolve_c_type(&decl, ctype_raw, tm);
 
     if (auto barr = parse_array_field_type(btype)) {
         if (rc.kind != "array" || rc.arr_count != barr->second) return false;
@@ -365,7 +371,7 @@ static bool same_type_check(std::string_view btype_raw,
 
     if (btype.rfind("fn(", 0) == 0 || rc.kind == "fn") {
         std::string why;
-        return same_callback_sig(btype, ctype_raw, cdecl, struct_ok, tm, why);
+        return same_callback_sig(btype, ctype_raw, decl, struct_ok, tm, why);
     }
 
     std::string elem = element_of_ptr(btype);
@@ -374,13 +380,11 @@ static bool same_type_check(std::string_view btype_raw,
         return rc.kind == "ptr" && pointee_ok(elem, rc.extra, struct_ok, tm);
     }
     if (btype == "ptr" && rc.kind == "str") return true;
-    if (btype == "ptr" && rc.kind == "ptr") {
-        if (is_fixed_scalar(rc.extra) || struct_ok.count(rc.extra)) return false;
-        return true;
-    }
+    if (btype == "ptr" && rc.kind == "ptr")
+        return !is_fixed_scalar(rc.extra) && !struct_ok.count(rc.extra);
     if (btype == "str" && rc.kind == "ptr") return false;
     if (struct_ok.count(btype))
-        return rc.kind == "struct" && rc.extra == btype && cdecl.structs.count(rc.extra) && !cdecl.structs.at(rc.extra).empty();
+        return rc.kind == "struct" && rc.extra == btype && decl.structs.count(rc.extra) && !decl.structs.at(rc.extra).empty();
     if (rc.kind == "struct" || rc.kind == "array" || rc.kind == "array_unsized" ||
         rc.kind == "typedef" || rc.kind == "long_double" || rc.kind == "invalid")
         return false;
@@ -389,42 +393,42 @@ static bool same_type_check(std::string_view btype_raw,
 
 static std::optional<bool> callback_pointer_match(const std::string &btype,
                                                   std::string_view ctype,
-                                                  const CDecl &cdecl,
+                                                  const CDecl &decl,
                                                   const std::set<std::string> &struct_ok,
                                                   const TargetModel &tm) {
-    auto rc = resolve_c_type(&cdecl, ctype, tm);
+    auto rc = resolve_c_type(&decl, ctype, tm);
     std::string elem = element_of_ptr(btype);
     if (btype == "str") return rc.kind == "str";
-    if (btype == "ptr") return rc.kind == "ptr" && rc.opaque && !is_const_pointee(ctype, &cdecl);
+    if (btype == "ptr") return rc.kind == "ptr" && rc.opaque && !is_const_pointee(ctype, &decl);
     if (elem.empty()) return std::nullopt;
-    if (rc.kind != "ptr" || is_const_pointee(ctype, &cdecl) || struct_ok.count(elem)) return false;
+    if (rc.kind != "ptr" || is_const_pointee(ctype, &decl) || struct_ok.count(elem)) return false;
     if ((elem == "u8" || elem == "i8") && spelled_plain_char(ctype)) return false;
     return pointee_ok(elem, rc.extra, struct_ok, tm);
 }
 
 static bool same_callback_slot(const std::string &btype,
                                std::string_view ctype,
-                               const CDecl &cdecl,
+                               const CDecl &decl,
                                const std::set<std::string> &struct_ok,
                                const TargetModel &tm) {
-    if (auto pointer = callback_pointer_match(btype, ctype, cdecl, struct_ok, tm)) return *pointer;
-    return same_type_check(btype, ctype, cdecl, struct_ok, tm);
+    if (auto pointer = callback_pointer_match(btype, ctype, decl, struct_ok, tm)) return *pointer;
+    return same_type_check(btype, ctype, decl, struct_ok, tm);
 }
 
 static std::string callback_slot_why(const std::string &slot,
                                      const std::string &btype,
                                      std::string_view ctype,
-                                     const CDecl &cdecl,
+                                     const CDecl &decl,
                                      const TargetModel &tm) {
     const bool pointer_slot = btype == "ptr" || !element_of_ptr(btype).empty();
-    if (pointer_slot && is_const_pointee(ctype, &cdecl) && resolve_c_type(&cdecl, ctype, tm).kind != "str")
+    if (pointer_slot && is_const_pointee(ctype, &decl) && resolve_c_type(&decl, ctype, tm).kind != "str")
         return slot + " is `" + btype + "` (writable in BRAT) where C passes `" + trim_c_ws(ctype) + "` (const)";
     return slot + ": BRAT has `" + btype + "`, C has `" + trim_c_ws(ctype) + "`";
 }
 
 static bool same_callback_sig(std::string_view brat_ann,
                               std::string_view ctype,
-                              const CDecl &cdecl,
+                              const CDecl &decl,
                               const std::set<std::string> &struct_ok,
                               const TargetModel &tm,
                               std::string &why_out) {
@@ -434,7 +438,7 @@ static bool same_callback_sig(std::string_view brat_ann,
         why_out = "not a BRAT callback type `" + std::string(brat_ann) + "`";
         return false;
     }
-    if (!parse_c_callback(ctype, &cdecl, cret, cparams)) {
+    if (!parse_c_callback(ctype, &decl, cret, cparams)) {
         why_out = "header parameter `" + trim_c_ws(ctype) + "` is not a C function pointer";
         return false;
     }
@@ -445,75 +449,75 @@ static bool same_callback_sig(std::string_view brat_ann,
         return false;
     }
     for (size_t i = 0; i < bparams.size(); ++i) {
-        if (!same_callback_slot(bparams[i], cparams[i], cdecl, struct_ok, tm)) {
-            why_out = callback_slot_why("callback argument " + std::to_string(i + 1), bparams[i], cparams[i], cdecl, tm);
+        if (!same_callback_slot(bparams[i], cparams[i], decl, struct_ok, tm)) {
+            why_out = callback_slot_why("callback argument " + std::to_string(i + 1), bparams[i], cparams[i], decl, tm);
             return false;
         }
     }
-    if (!same_callback_slot(bret, cret, cdecl, struct_ok, tm)) {
-        why_out = callback_slot_why("callback return", bret, cret, cdecl, tm);
+    if (!same_callback_slot(bret, cret, decl, struct_ok, tm)) {
+        why_out = callback_slot_why("callback return", bret, cret, decl, tm);
         return false;
     }
     return true;
 }
 
 static CheckReport check_declarations(const BratFfiSurface &surf,
-                                      const CDecl &cdecl,
+                                      const CDecl &decl,
                                       std::string_view header_name,
                                       const TargetModel &tm) {
     CheckReport rep;
     std::set<std::string> brat_struct_names;
     for (const auto &[sn, _] : surf.structs) brat_struct_names.insert(sn);
     auto b_layouts = compute_brat_struct_layout(surf.structs, surf.packed, surf.unions, tm);
-    auto c_layouts = compute_c_struct_layout(cdecl, tm);
+    auto c_layouts = compute_c_struct_layout(decl, tm);
 
     for (const auto &[sname, bfields] : surf.structs) {
         std::string rk_lbl = surf.unions.count(sname) ? "extern union" : "extern struct";
-        if (cdecl.bitfields.count(sname)) {
+        if (decl.bitfields.count(sname)) {
             std::string bf_desc;
-            const auto &bfs = cdecl.bitfields.at(sname);
+            const auto &bfs = decl.bitfields.at(sname);
             for (size_t i = 0; i < bfs.size(); ++i) {
                 if (i) bf_desc += ", ";
                 bf_desc += (bfs[i].name.empty() ? "<pad>" : bfs[i].name) + ":" + bfs[i].width;
             }
-            rep.err(rk_lbl + " " + sname + ": " + std::string(header_name) + " declares C bitfield(s) (" + bf_desc +
-                    "); bitfields are not byte-addressed and cannot be declared in BRAT");
+            rep.err(str_cat(rk_lbl, " ", sname, ": ", header_name, " declares C bitfield(s) (", bf_desc,
+                            "); bitfields are not byte-addressed and cannot be declared in BRAT"));
             continue;
         }
         bool any_b_arr = false;
         for (const auto &[_, bt] : bfields) if (parse_array_field_type(bt)) any_b_arr = true;
-        if (cdecl.arrays.count(sname) && !any_b_arr) {
-            rep.err(rk_lbl + " " + sname + ": inline array fields in " + std::string(header_name) +
-                    " are not representable as scalar/pointer fields");
+        if (decl.arrays.count(sname) && !any_b_arr) {
+            rep.err(str_cat(rk_lbl, " ", sname, ": inline array fields in ", header_name,
+                            " are not representable as scalar/pointer fields"));
             continue;
         }
         bool b_un = surf.unions.count(sname) > 0;
-        bool c_un = cdecl.unions.count(sname) > 0;
+        bool c_un = decl.unions.count(sname) > 0;
         if (c_un && !b_un) {
             rep.err("extern struct " + sname + ": " + std::string(header_name) +
                     " declares a union, BRAT declares a struct (write `extern union`)");
             continue;
         }
-        if (b_un && cdecl.structs.count(sname) && !c_un) {
+        if (b_un && decl.structs.count(sname) && !c_un) {
             rep.err("extern union " + sname + ": BRAT declares a union, " + std::string(header_name) + " declares a struct");
             continue;
         }
         bool b_pk = surf.packed.count(sname) > 0;
-        bool c_pk = cdecl.packed.count(sname) > 0;
+        bool c_pk = decl.packed.count(sname) > 0;
         if (c_pk && !b_pk) {
             rep.err("extern struct " + sname + ": " + std::string(header_name) +
                     " declares it packed, BRAT does not (write `extern packed struct`)");
             continue;
         }
-        if (b_pk && cdecl.structs.count(sname) && !c_pk) {
+        if (b_pk && decl.structs.count(sname) && !c_pk) {
             rep.err("extern struct " + sname + ": BRAT declares it packed, " + std::string(header_name) + " does not");
             continue;
         }
-        if (!cdecl.structs.count(sname)) {
+        if (!decl.structs.count(sname)) {
             rep.err("extern struct " + sname + ": not declared in " + std::string(header_name));
             continue;
         }
-        const auto &cfields = cdecl.structs.at(sname);
+        const auto &cfields = decl.structs.at(sname);
         if (cfields.empty()) {
             rep.err("extern struct " + sname + ": opaque in " + std::string(header_name));
             continue;
@@ -528,60 +532,60 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
             const auto &[bf, bt] = bfields[i];
             const auto &[cf, ct] = cfields[i];
             if (bf != cf) {
-                rep.err("extern struct " + sname + ": field " + std::to_string(i + 1) +
-                        " is `" + bf + "` in BRAT, `" + cf + "` in " + std::string(header_name));
+                rep.err(str_cat("extern struct ", sname, ": field ", std::to_string(i + 1),
+                                " is `", bf, "` in BRAT, `", cf, "` in ", header_name));
                 bad = true;
                 continue;
             }
-            auto rc = resolve_c_type(&cdecl, ct, tm);
+            auto rc = resolve_c_type(&decl, ct, tm);
             auto barr = parse_array_field_type(bt);
             if (rc.kind == "array" || barr.has_value()) {
                 if (rc.kind != "array" || !barr.has_value()) {
-                    rep.err("extern struct " + sname + "." + bf + ": inline array fields mismatch (`" + bt +
-                            "` in BRAT vs `" + trim_c_ws(ct) + "` in " + std::string(header_name) + ")");
+                    rep.err(str_cat("extern struct ", sname, ".", bf, ": inline array fields mismatch (`", bt,
+                                    "` in BRAT vs `", trim_c_ws(ct), "` in ", header_name, ")"));
                     bad = true;
-                } else if (!same_type_check(bt, ct, cdecl, brat_struct_names, tm)) {
-                    rep.err("extern struct " + sname + "." + bf + ": BRAT declares `" + bt +
-                            "`, " + std::string(header_name) + " has `" + trim_c_ws(ct) + "`");
+                } else if (!same_type_check(bt, ct, decl, brat_struct_names, tm)) {
+                    rep.err(str_cat("extern struct ", sname, ".", bf, ": BRAT declares `", bt,
+                                    "`, ", header_name, " has `", trim_c_ws(ct), "`"));
                     bad = true;
                 }
                 continue;
             }
             if (rc.kind == "fn" || bt.rfind("fn(", 0) == 0) {
                 std::string why;
-                if (!same_callback_sig(bt, ct, cdecl, brat_struct_names, tm, why)) {
-                    rep.err("extern struct " + sname + "." + bf + ": " + why);
+                if (!same_callback_sig(bt, ct, decl, brat_struct_names, tm, why)) {
+                    rep.err(str_cat("extern struct ", sname, ".", bf, ": ", why));
                     bad = true;
                 }
                 continue;
             }
             if (rc.kind == "ptr" && bt == "ptr" && is_fixed_scalar(rc.extra)) {
-                rep.err("extern struct " + sname + "." + bf + ": erased `ptr` is incompatible with scalar `" +
-                        rc.extra + " *`; use `ptr[T]`");
+                rep.err(str_cat("extern struct ", sname, ".", bf, ": erased `ptr` is incompatible with scalar `",
+                                rc.extra, " *`; use `ptr[T]`"));
                 bad = true;
-            } else if (!same_type_check(bt, ct, cdecl, brat_struct_names, tm)) {
-                rep.err("extern struct " + sname + "." + bf + ": BRAT declares `" + bt + "` (" +
-                        size_note_str(bt, tm) + "), " + std::string(header_name) + " has `" + trim_c_ws(ct) + "`");
+            } else if (!same_type_check(bt, ct, decl, brat_struct_names, tm)) {
+                rep.err(str_cat("extern struct ", sname, ".", bf, ": BRAT declares `", bt, "` (",
+                                size_note_str(bt, tm), "), ", header_name, " has `", trim_c_ws(ct), "`"));
                 bad = true;
             }
         }
         if (!bad && b_layouts.count(sname) && c_layouts.count(sname)) {
             const auto &bl = b_layouts.at(sname);
             const auto &cl = c_layouts.at(sname);
-            int pc = cdecl.pack_align.count(sname) ? cdecl.pack_align.at(sname) : 0;
+            int pc = decl.pack_align.count(sname) ? decl.pack_align.at(sname) : 0;
             std::string pnote = (pc > 1) ? (" (#pragma pack(" + std::to_string(pc) + "))") : "";
             std::map<std::string, int64_t> coff_map(cl.slots.begin(), cl.slots.end());
             for (const auto &[fnm, boff] : bl.slots) {
                 if (coff_map.count(fnm) && coff_map[fnm] != boff) {
-                    rep.err("extern struct " + sname + "." + fnm + ": offset is " + std::to_string(boff) +
-                            " in BRAT, " + std::to_string(coff_map[fnm]) + " in " + std::string(header_name) + pnote);
+                    rep.err(str_cat("extern struct ", sname, ".", fnm, ": offset is ", std::to_string(boff),
+                                    " in BRAT, ", std::to_string(coff_map[fnm]), " in ", header_name, pnote));
                     bad = true;
                 }
             }
             if (!bad && (bl.size != cl.size || bl.align != cl.align)) {
-                rep.err("extern struct " + sname + ": layout (" + std::to_string(bl.size) + "B, align " +
-                        std::to_string(bl.align) + ") differs from " + std::string(header_name) + " (" +
-                        std::to_string(cl.size) + "B, align " + std::to_string(cl.align) + ")" + pnote);
+                rep.err(str_cat("extern struct ", sname, ": layout (", std::to_string(bl.size), "B, align ",
+                                std::to_string(bl.align), ") differs from ", header_name, " (",
+                                std::to_string(cl.size), "B, align ", std::to_string(cl.align), ")", pnote));
                 bad = true;
             }
         }
@@ -604,23 +608,24 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
         "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "usize", "f32", "f64", "bool"
     };
     auto rep_ident_ok = [&](std::string_view nm) -> bool {
-        if (nm.empty() || !(std::isalpha(static_cast<unsigned char>(nm[0])) || nm[0] == '_')) return false;
+        if (nm.empty()) return false;
+        if (!std::isalpha(static_cast<unsigned char>(nm[0])) && nm[0] != '_') return false;
         for (char ch : nm)
-            if (!(std::isalnum(static_cast<unsigned char>(ch)) || ch == '_')) return false;
+            if (!std::isalnum(static_cast<unsigned char>(ch)) && ch != '_') return false;
         return !kRepKw.count(nm);
     };
     std::function<bool(const std::string &)> c_struct_representable = [&](const std::string &sn) -> bool {
         if (auto it = rep_memo.find(sn); it != rep_memo.end()) return it->second;
         if (rep_visiting.count(sn)) return false;
-        if (sn.empty() || !rep_ident_ok(sn) || !cdecl.structs.count(sn) || cdecl.structs.at(sn).empty())
+        if (sn.empty() || !rep_ident_ok(sn) || !decl.structs.count(sn) || decl.structs.at(sn).empty())
             return rep_memo[sn] = false;
-        if (cdecl.anon.count(sn) || cdecl.bitfields.count(sn))
+        if (decl.anon.count(sn) || decl.bitfields.count(sn))
             return rep_memo[sn] = false;
-        if (cdecl.arrays.count(sn) && !brat_struct_names.count(sn))
+        if (decl.arrays.count(sn) && !brat_struct_names.count(sn))
             return rep_memo[sn] = false;
-        if (cdecl.pack_align.count(sn) && cdecl.pack_align.at(sn) > 1 && !cdecl.unions.count(sn)) {
+        if (decl.pack_align.count(sn) && decl.pack_align.at(sn) > 1 && !decl.unions.count(sn)) {
             if (!c_layouts.count(sn)) return rep_memo[sn] = false;
-            CDecl nat_cd = cdecl;
+            CDecl nat_cd = decl;
             nat_cd.pack_align.erase(sn);
             auto nat_lays = compute_c_struct_layout(nat_cd, tm);
             if (nat_lays.count(sn)) {
@@ -632,11 +637,11 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
         }
         rep_visiting.insert(sn);
         auto cb_slot_ok = [&](std::string_view slot_ct, bool allow_void) -> bool {
-            auto sr = resolve_c_type(&cdecl, slot_ct, tm);
+            auto sr = resolve_c_type(&decl, slot_ct, tm);
             if (sr.kind == "none") return allow_void;
             if (sr.kind == "struct") return c_struct_representable(sr.extra);
             if (sr.kind == "ptr") {
-                if (is_const_pointee(slot_ct, &cdecl)) return false;
+                if (is_const_pointee(slot_ct, &decl)) return false;
                 if (sr.opaque) return true;
                 if (!kRepPrim.count(sr.extra)) return false;
                 if ((sr.extra == "u8" || sr.extra == "i8") && spelled_plain_char(slot_ct)) return false;
@@ -645,9 +650,9 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
             return kRepScalars.count(sr.kind) > 0;
         };
         bool fields_ok = true;
-        for (const auto &[fnm, fct] : cdecl.structs.at(sn)) {
+        for (const auto &[fnm, fct] : decl.structs.at(sn)) {
             if (!rep_ident_ok(fnm)) { fields_ok = false; break; }
-            auto fr = resolve_c_type(&cdecl, fct, tm);
+            auto fr = resolve_c_type(&decl, fct, tm);
             if (fr.kind == "struct") {
                 if (fr.extra == sn || !c_struct_representable(fr.extra)) { fields_ok = false; break; }
             } else if (fr.kind == "array") {
@@ -660,7 +665,7 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
             } else if (fr.kind == "fn") {
                 std::string cret;
                 std::vector<std::string> cparams;
-                if (!parse_c_callback(fct, &cdecl, cret, cparams) || !cb_slot_ok(cret, true)) {
+                if (!parse_c_callback(fct, &decl, cret, cparams) || !cb_slot_ok(cret, true)) {
                     fields_ok = false;
                     break;
                 }
@@ -677,21 +682,21 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
         return rep_memo[sn] = fields_ok;
     };
 
-    auto drift_set = platform_width_uses(cdecl);
+    auto drift_set = platform_width_uses(decl);
 
     for (const auto &d : surf.fns) {
         bool is_plugin = false;
         for (const auto &eff : d.effects) if (eff == "__plugin__") is_plugin = true;
 
-        if (!cdecl.fns.count(d.name)) {
+        if (!decl.fns.count(d.name)) {
             rep.err("extern fn " + d.name + ": not declared in " + std::string(header_name) + "; the ABI is unproven");
             continue;
         }
-        const auto &cfn = cdecl.fns.at(d.name);
+        const auto &cfn = decl.fns.at(d.name);
         bool fn_bad = false;
-        if (cdecl.abi_unsupported.count(d.name)) {
+        if (decl.abi_unsupported.count(d.name)) {
             rep.err("extern fn " + d.name + ": unsupported ABI calling convention `" +
-                    cdecl.abi_unsupported.at(d.name) + "` in " + std::string(header_name));
+                    decl.abi_unsupported.at(d.name) + "` in " + std::string(header_name));
             fn_bad = true;
         }
         if (d.params.size() != cfn.params.size()) {
@@ -706,21 +711,21 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
             std::string where = "parameter " + std::to_string(i + 1) + " `" + d.params[i].name + "`";
             std::string c_cb_r;
             std::vector<std::string> c_cb_p;
-            if (bt.rfind("fn(", 0) == 0 || parse_c_callback(ct, &cdecl, c_cb_r, c_cb_p)) {
+            if (bt.rfind("fn(", 0) == 0 || parse_c_callback(ct, &decl, c_cb_r, c_cb_p)) {
                 if (is_plugin && bt == "ptr") continue;
                 std::string why;
-                if (!same_callback_sig(bt, ct, cdecl, brat_struct_names, tm, why)) {
-                    rep.err("extern fn " + d.name + ": " + where + " " + why);
+                if (!same_callback_sig(bt, ct, decl, brat_struct_names, tm, why)) {
+                    rep.err(str_cat("extern fn ", d.name, ": ", where, " ", why));
                     fn_bad = true;
                 }
                 continue;
             }
-            auto rc = resolve_c_type(&cdecl, ct, tm);
+            auto rc = resolve_c_type(&decl, ct, tm);
             if (rc.kind == "struct") {
                 if (bt != rc.extra || !brat_struct_names.count(bt) ||
-                    !cdecl.structs.count(rc.extra) || cdecl.structs.at(rc.extra).empty()) {
-                    rep.err("extern fn " + d.name + ": " + where + " is declared `" + bt +
-                            "`, " + std::string(header_name) + " has `" + rc.extra + "`");
+                    !decl.structs.count(rc.extra) || decl.structs.at(rc.extra).empty()) {
+                    rep.err(str_cat("extern fn ", d.name, ": ", where, " is declared `", bt,
+                                    "`, ", header_name, " has `", rc.extra, "`"));
                     fn_bad = true;
                 }
             } else if (rc.kind == "ptr" || rc.kind == "str") {
@@ -730,22 +735,22 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
                 for (const auto &eff : d.effects)
                     if (eff == "writes:" + d.params[i].name) is_mut_mode = true;
 
-                if (rc.kind == "ptr" && base == "str" && !is_const_pointee(ct, &cdecl)) {
+                if (rc.kind == "ptr" && base == "str" && !is_const_pointee(ct, &decl)) {
                     rep.err("extern fn " + d.name + ": " + where + " is declared `str`, which is read-only, but " +
                             std::string(header_name) + " has `" + trim_c_ws(ct) + "`: declare a `ptr` for a buffer C may write");
                     fn_bad = true;
-                } else if (is_mut_mode && is_const_pointee(ct, &cdecl)) {
+                } else if (is_mut_mode && is_const_pointee(ct, &decl)) {
                     rep.err("extern fn " + d.name + ": " + where + " is mutable/`out ptr`, which writes through the pointer, but " +
                             std::string(header_name) + " has `" + trim_c_ws(ct) + "`");
                     fn_bad = true;
                 } else if (rc.kind == "str" && base == "ptr" && (elem == "u8" || elem == "i8")) {
                 } else if (base != rc.kind && !(base == "str" && rc.kind == "ptr")) {
-                    rep.err("extern fn " + d.name + ": " + where + " is declared `" + bt +
-                            "`, " + std::string(header_name) + " has `" + trim_c_ws(ct) + "`");
+                    rep.err(str_cat("extern fn ", d.name, ": ", where, " is declared `", bt,
+                                    "`, ", header_name, " has `", trim_c_ws(ct), "`"));
                     fn_bad = true;
                 } else if (!elem.empty() && !pointee_ok(elem, rc.extra, brat_struct_names, tm)) {
-                    rep.err("extern fn " + d.name + ": " + where + " is declared `" + bt +
-                            "`, " + std::string(header_name) + " has `" + trim_c_ws(ct) + "`");
+                    rep.err(str_cat("extern fn ", d.name, ": ", where, " is declared `", bt,
+                                    "`, ", header_name, " has `", trim_c_ws(ct), "`"));
                     fn_bad = true;
                 } else if (!is_plugin && rc.kind == "ptr" && elem.empty() && is_fixed_scalar(rc.extra)) {
                     rep.err("extern fn " + d.name + ": " + where + " uses erased `ptr`, incompatible with scalar `" +
@@ -760,8 +765,8 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
                 rep.err("extern fn " + d.name + ": " + where + " is `void`, which is not an argument");
                 fn_bad = true;
             } else if (!same_brat_ffi_scalar(bt, rc.kind, tm)) {
-                rep.err("extern fn " + d.name + ": " + where + " is declared `" + bt + "` (" + size_note_str(bt, tm) +
-                        "), " + std::string(header_name) + " has `" + rc.kind + "` (" + size_note_str(rc.kind, tm) + ")");
+                rep.err(str_cat("extern fn ", d.name, ": ", where, " is declared `", bt, "` (", size_note_str(bt, tm),
+                                "), ", header_name, " has `", rc.kind, "` (", size_note_str(rc.kind, tm), ")"));
                 fn_bad = true;
             }
         }
@@ -778,16 +783,16 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
         std::string bret = d.ret.value_or("none");
         std::string ret_cb_r;
         std::vector<std::string> ret_cb_p;
-        if (bret.rfind("fn(", 0) == 0 || parse_c_callback(cfn.ret, &cdecl, ret_cb_r, ret_cb_p)) {
+        if (bret.rfind("fn(", 0) == 0 || parse_c_callback(cfn.ret, &decl, ret_cb_r, ret_cb_p)) {
             if (!(is_plugin && bret == "ptr")) {
                 std::string why;
-                if (!same_callback_sig(bret, cfn.ret, cdecl, brat_struct_names, tm, why)) {
+                if (!same_callback_sig(bret, cfn.ret, decl, brat_struct_names, tm, why)) {
                     rep.err("extern fn " + d.name + ": return value " + why);
                     fn_bad = true;
                 }
             }
         } else {
-            auto rrc = resolve_c_type(&cdecl, cfn.ret, tm);
+            auto rrc = resolve_c_type(&decl, cfn.ret, tm);
             if (bret == "none") {
                 if (rrc.kind != "none") {
                     rep.err("extern fn " + d.name + ": BRAT declares no result, " + std::string(header_name) + " returns `" + trim_c_ws(cfn.ret) + "`");
@@ -798,7 +803,7 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
                 fn_bad = true;
             } else if (rrc.kind == "struct") {
                 if (bret != rrc.extra || !brat_struct_names.count(bret) ||
-                    !cdecl.structs.count(rrc.extra) || cdecl.structs.at(rrc.extra).empty()) {
+                    !decl.structs.count(rrc.extra) || decl.structs.at(rrc.extra).empty()) {
                     rep.err("extern fn " + d.name + ": BRAT returns `" + bret + "`, " + std::string(header_name) + " returns `" + rrc.extra + "`");
                     fn_bad = true;
                 }
@@ -845,7 +850,7 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
 }
 
 static std::optional<std::string> brat_to_c_probe_type(std::string_view bt,
-                                                       const CDecl &cdecl,
+                                                       const CDecl &decl,
                                                        const std::set<std::string> &known_structs) {
     if (bt == "none") return "void";
     if (bt == "bool") return "_Bool";
@@ -862,7 +867,7 @@ static std::optional<std::string> brat_to_c_probe_type(std::string_view bt,
     if (bt == "f64") return "double";
     if (bt == "str") return "const char *";
     if (bt == "ptr") return "void *";
-    if (known_structs.count(std::string(bt))) return cdecl.c_name(std::string(bt));
+    if (known_structs.count(std::string(bt))) return decl.c_name(std::string(bt));
     return std::nullopt;
 }
 
@@ -952,7 +957,7 @@ struct CompilerProbeResult {
 
 static void emit_c_layout_static_asserts(std::ostringstream &src,
                                          const BratFfiSurface &surf,
-                                         const CDecl &cdecl,
+                                         const CDecl &decl,
                                          const std::map<std::string, RecordLayout> &b_layouts) {
     auto emit_leaf = [&](auto &self,
                          const std::string &cn,
@@ -966,14 +971,14 @@ static void emit_c_layout_static_asserts(std::ostringstream &src,
         std::map<std::string, std::string> ftypes(bfields.begin(), bfields.end());
         for (const auto &[fnm, foff] : bl.slots) {
             std::string ft = ftypes[fnm];
-            auto ait = cdecl.anon_members.find({rec, fnm});
-            if (ait != cdecl.anon_members.end() && surf.structs.count(ait->second)) {
+            auto ait = decl.anon_members.find({rec, fnm});
+            if (ait != decl.anon_members.end() && surf.structs.count(ait->second)) {
                 self(self, cn, ait->second, c_prefix, base_off + foff, depth + 1);
-            } else if (cdecl.inline_structs.count(ft) && surf.structs.count(ft)) {
-                std::string next_cp = c_prefix.empty() ? fnm : (c_prefix + "." + fnm);
+            } else if (decl.inline_structs.count(ft) && surf.structs.count(ft)) {
+                std::string next_cp = c_prefix.empty() ? fnm : str_cat(c_prefix, ".", fnm);
                 self(self, cn, ft, next_cp, base_off + foff, depth + 1);
             } else {
-                std::string cp = c_prefix.empty() ? fnm : (c_prefix + "." + fnm);
+                std::string cp = c_prefix.empty() ? fnm : str_cat(c_prefix, ".", fnm);
                 src << "_Static_assert(offsetof(" << cn << ", " << cp << ") == " << (base_off + foff)
                     << ", \"offsetof " << cn << "." << cp << "\");\n";
             }
@@ -981,9 +986,9 @@ static void emit_c_layout_static_asserts(std::ostringstream &src,
     };
 
     for (const auto &[sn, _] : surf.structs) {
-        if (!b_layouts.count(sn) || !cdecl.structs.count(sn) || cdecl.inline_structs.count(sn)) continue;
+        if (!b_layouts.count(sn) || !decl.structs.count(sn) || decl.inline_structs.count(sn)) continue;
         const auto &bl = b_layouts.at(sn);
-        std::string cn = cdecl.c_name(sn);
+        std::string cn = decl.c_name(sn);
         src << "_Static_assert(sizeof(" << cn << ") == " << bl.size << ", \"sizeof " << sn << "\");\n";
         src << "_Static_assert(_Alignof(" << cn << ") == " << bl.align << ", \"alignof " << sn << "\");\n";
         emit_leaf(emit_leaf, cn, sn, "", 0, 0);
@@ -991,7 +996,7 @@ static void emit_c_layout_static_asserts(std::ostringstream &src,
 }
 
 static CompilerProbeResult compile_probe(const BratFfiSurface &surf,
-                                         const CDecl &cdecl,
+                                         const CDecl &decl,
                                          const std::string &header_path,
                                          const std::vector<std::string> &include_dirs,
                                          const std::vector<std::string> &defines,
@@ -1019,7 +1024,7 @@ static CompilerProbeResult compile_probe(const BratFfiSurface &surf,
     auto b_layouts = compute_brat_struct_layout(surf.structs, surf.packed, surf.unions, tm);
     std::set<std::string> known_structs;
     for (const auto &[sn, _] : surf.structs) {
-        if (!cdecl.inline_structs.count(sn)) known_structs.insert(sn);
+        if (!decl.inline_structs.count(sn)) known_structs.insert(sn);
     }
 
     fs::path abs_hdr = fs::absolute(fs::path(header_path));
@@ -1041,27 +1046,27 @@ static CompilerProbeResult compile_probe(const BratFfiSurface &surf,
     std::ostringstream src;
     src << "#include <stddef.h>\n#include <stdint.h>\n#include <stdbool.h>\n";
     src << "#include \"" << esc_hdr << "\"\n\n";
-    emit_c_layout_static_asserts(src, surf, cdecl, b_layouts);
+    emit_c_layout_static_asserts(src, surf, decl, b_layouts);
 
     int probe_idx = 0;
     for (const auto &d : surf.fns) {
-        if (!cdecl.fns.count(d.name)) continue;
-        const auto &cfn = cdecl.fns.at(d.name);
+        if (!decl.fns.count(d.name)) continue;
+        const auto &cfn = decl.fns.at(d.name);
         bool exact_fnptr = true;
-        auto r_sp = brat_to_c_probe_type(d.ret.value_or("none"), cdecl, known_structs);
+        auto r_sp = brat_to_c_probe_type(d.ret.value_or("none"), decl, known_structs);
         if (!r_sp || d.ret.value_or("none") == "ptr") {
-            auto cr = resolve_c_type(&cdecl, cfn.ret, tm);
+            auto cr = resolve_c_type(&decl, cfn.ret, tm);
             if (d.ret.value_or("none") == "ptr" && (cr.kind != "ptr" || !cr.extra.empty())) exact_fnptr = false;
         }
         if (!r_sp) exact_fnptr = false;
         std::vector<std::string> p_sps;
         for (size_t i = 0; i < d.params.size() && exact_fnptr; ++i) {
             std::string bt = d.params[i].ann.value_or("i64");
-            auto ps = brat_to_c_probe_type(bt, cdecl, known_structs);
+            auto ps = brat_to_c_probe_type(bt, decl, known_structs);
             if (!ps) { exact_fnptr = false; break; }
             if (bt == "ptr" && i < cfn.params.size()) {
-                auto cp_r = resolve_c_type(&cdecl, cfn.params[i], tm);
-                if (cp_r.kind != "ptr" || !cp_r.extra.empty() || is_const_pointee(cfn.params[i], &cdecl))
+                auto cp_r = resolve_c_type(&decl, cfn.params[i], tm);
+                if (cp_r.kind != "ptr" || !cp_r.extra.empty() || is_const_pointee(cfn.params[i], &decl))
                     exact_fnptr = false;
             }
             p_sps.push_back(*ps);
@@ -1151,7 +1156,7 @@ static DwarfSlot brat_to_expected_dwarf(std::string_view bt,
     }
     if (auto w = brat_abi_width(bt, tm)) {
         s.category = "scalar";
-        s.byte_width = *w;
+        s.byte_width = w;
         return s;
     }
     if (b_layouts.count(std::string(bt))) {
@@ -1278,8 +1283,8 @@ static CheckReport verify_object_info_against_surface(const BratFfiSurface &surf
                 }
             }
             if (!mangled_hint.empty()) {
-                rep.fail(d.name, "missing unmangled C symbol in " + obj_label +
-                         " (found C++ mangled `" + mangled_hint + "` -- add `extern \"C\"`)");
+                rep.fail(d.name, str_cat("missing unmangled C symbol in ", obj_label,
+                                         " (found C++ mangled `", mangled_hint, "` -- add `extern \"C\"`)"));
             } else {
                 rep.fail(d.name, "symbol not exported by " + obj_label);
             }
@@ -1707,7 +1712,7 @@ static bool extract_binary_contract_json(const std::string &bin_path, std::strin
         size_t jstart = pos + kContractMagic.size();
         size_t jend = bytes.find(kContractEnd, jstart);
         if (jend != std::string::npos && jend - jstart <= 4 * 1024 * 1024) {
-            std::string_view slice(bytes.data() + jstart, jend - jstart);
+            std::string_view slice = std::string_view(bytes).substr(jstart, jend - jstart);
             json_wire::JsonTape tape;
             if (tape.parse(slice) && parse_contract_from_tape(tape, tape.root(), ct_out)) {
                 raw_json_out = std::string(slice);
@@ -1759,7 +1764,7 @@ static std::vector<std::string> compute_contract_drift(const FfiContract &was, c
             drift.push_back("extern fn " + nm + ": library " + wf->lib.value_or("none") + ", now " + nf->lib.value_or("none"));
         }
         std::string sa = fmt_contract_fn_sig(*wf), sb = fmt_contract_fn_sig(*nf);
-        if (sa != sb) drift.push_back("extern fn " + nm + ": recorded " + sa + ", now " + sb);
+        if (sa != sb) drift.push_back(str_cat("extern fn ", nm, ": recorded ", sa, ", now ", sb));
     }
 
     std::map<std::string, const ContractStruct *> was_s, now_s;
@@ -1781,12 +1786,12 @@ static std::vector<std::string> compute_contract_drift(const FfiContract &was, c
         for (const auto &[fn, ft, fo] : ws->fields) { af[fn] = {ft, fo}; all_fld.insert(fn); }
         for (const auto &[fn, ft, fo] : ns->fields) { bf[fn] = {ft, fo}; all_fld.insert(fn); }
         for (const auto &fn : all_fld) {
-            if (!bf.count(fn)) drift.push_back("extern struct " + nm + "." + fn + ": recorded, gone");
-            else if (!af.count(fn)) drift.push_back("extern struct " + nm + "." + fn + ": new field");
+            if (!bf.count(fn)) drift.push_back(str_cat("extern struct ", nm, ".", fn, ": recorded, gone"));
+            else if (!af.count(fn)) drift.push_back(str_cat("extern struct ", nm, ".", fn, ": new field"));
             else if (af[fn] != bf[fn]) {
-                drift.push_back("extern struct " + nm + "." + fn + ": recorded " + af[fn].first +
-                                " at " + std::to_string(af[fn].second) + ", now " + bf[fn].first +
-                                " at " + std::to_string(bf[fn].second));
+                drift.push_back(str_cat("extern struct ", nm, ".", fn, ": recorded ", af[fn].first,
+                                        " at ", std::to_string(af[fn].second), ", now ", bf[fn].first,
+                                        " at ", std::to_string(bf[fn].second)));
             }
         }
     }
@@ -1841,7 +1846,7 @@ static bool make_bratbind_json(const std::string &brat_path,
     for (const auto &tm : models_to_try) {
         CDecl cd;
         std::string perr;
-        if (!parse_c_header(hdr_text, tm, !(preprocess || !include_dirs.empty() || !defines.empty()), cd, perr)) {
+        if (!parse_c_header(hdr_text, tm, !preprocess && include_dirs.empty() && defines.empty(), cd, perr)) {
             if (first_fail.empty()) first_fail = perr;
             continue;
         }
@@ -1867,7 +1872,7 @@ static bool make_bratbind_json(const std::string &brat_path,
         std::string ierr;
         std::string olabel = fs::path(op).filename().string();
         if (!inspect_object_bytes(obytes, op, oi, ierr)) {
-            err = "  error: " + olabel + ": " + ierr;
+            err = str_cat("  error: ", olabel, ": ", ierr);
             return false;
         }
         auto orep = verify_object_info_against_surface(surf, oi, olabel, host_tm);
@@ -1918,7 +1923,7 @@ static bool make_bratbind_json(const std::string &brat_path,
 }
 
 static std::optional<bool> run_freestanding_cc_check(const BratFfiSurface &surf,
-                                                     const CDecl &cdecl,
+                                                     const CDecl &decl,
                                                      std::string_view hdr_text,
                                                      const TargetModel &tm,
                                                      std::vector<std::string> &findings) {
@@ -1983,7 +1988,7 @@ static std::optional<bool> run_freestanding_cc_check(const BratFfiSurface &surf,
             src << ln << "\n";
         }
     }
-    emit_c_layout_static_asserts(src, surf, cdecl, b_layouts);
+    emit_c_layout_static_asserts(src, surf, decl, b_layouts);
 
     std::string tmp_c;
     if (!write_temp_probe_c("brat-abi-cc-", src.str(), tmp_c)) return std::nullopt;
@@ -2023,7 +2028,7 @@ AbiMatrixResult abi_matrix(const std::string &source_path,
     auto surf = extract_surface(body);
 
     std::string hdr_text;
-    bool strict = !(preprocess || !include_dirs.empty() || !defines.empty());
+    bool strict = !preprocess && include_dirs.empty() && defines.empty();
     if (!load_c_header_source(header_path, preprocess, include_dirs, defines, "", hdr_text, err)) {
         res.error = err;
         return res;
@@ -2281,7 +2286,7 @@ bool verify_bratbind_bytes(std::string_view brat_bytes,
                 std::string ierr;
                 std::string olabel = fs::path(oit->second).filename().string();
                 if (!inspect_object_bytes(obytes, oit->second, oi, ierr)) {
-                    error = std::string(label) + ": binary object check failed:\n  error: " + olabel + ": " + ierr;
+                    error = str_cat(label, ": binary object check failed:\n  error: ", olabel, ": ", ierr);
                     return false;
                 }
                 auto orep = verify_object_info_against_surface(surf, oi, olabel, req_tm);
@@ -2631,7 +2636,7 @@ int cmd_ffi(int argc, char **argv) {
         hdr_sha = pkg_io::sha256_hex(raw_disk);
 
         std::string hdr_text;
-        bool strict = !(preprocess || !inc_dirs.empty() || !defines.empty());
+        bool strict = !preprocess && inc_dirs.empty() && defines.empty();
         if (!load_c_header_source(header, preprocess, inc_dirs, defines, target, hdr_text, err)) {
             std::fprintf(stderr, "ffi: %s\n", err.c_str());
             return 1;
@@ -2687,7 +2692,7 @@ int cmd_ffi(int argc, char **argv) {
                 }
             } else {
                 ++total_rep.errors;
-                missing_entries.emplace_back(sym, lb + " exports no `" + sym + "`");
+                missing_entries.emplace_back(sym, str_cat(lb, " exports no `", sym, "`"));
             }
         }
     }
@@ -2947,7 +2952,7 @@ int cmd_bindgen(int argc, char **argv) {
             if (!h) h = dlopen(lib_s.c_str(), RTLD_LAZY | RTLD_LOCAL);
             if (h) {
                 struct link_map *lm = nullptr;
-                if (dlinfo(h, RTLD_DI_LINKMAP, &lm) == 0 && lm && lm->l_name && lm->l_name[0] != '\0') {
+                if (dlinfo(h, RTLD_DI_LINKMAP, reinterpret_cast<void *>(&lm)) == 0 && lm && lm->l_name && lm->l_name[0] != '\0') {
                     if (fs::is_regular_file(lm->l_name, fs_ec)) obj_path = lm->l_name;
                 }
                 dlclose(h);
@@ -2961,7 +2966,7 @@ int cmd_bindgen(int argc, char **argv) {
                 auto sit = oi.symbols.find(it->first);
                 bool ok = (sit != oi.symbols.end() && sit->second.defined && sit->second.exported);
                 if (!ok) {
-                    unexported_notes.push_back("// skipped: " + it->first + ": not exported by " + lib_s + "\n");
+                    unexported_notes.push_back(str_cat("// skipped: ", it->first, ": not exported by ", lib_s, "\n"));
                     it = cd.fns.erase(it);
                 } else {
                     ++it;
@@ -2986,7 +2991,7 @@ int cmd_bindgen(int argc, char **argv) {
             if (lib_opened && !lib_st.missing.empty()) {
                 for (const auto &[_, sym] : lib_st.missing) {
                     if (cd.fns.erase(sym) > 0)
-                        unexported_notes.push_back("// skipped: " + sym + ": not exported by " + lib_s + "\n");
+                        unexported_notes.push_back(str_cat("// skipped: ", sym, ": not exported by ", lib_s, "\n"));
                 }
             }
         }

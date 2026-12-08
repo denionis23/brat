@@ -172,7 +172,10 @@ std::optional<CbSlot> parse_cb_slot(const std::string &slot) {
         }
         if (hit_suf.empty()) break;
         s.erase(s.size() - hit_suf.size());
-        found.push_back(hit_word + ":" + hit_val);
+        std::string item = hit_word;
+        item += ':';
+        item += hit_val;
+        found.push_back(std::move(item));
     }
     const size_t arrow = s.rfind(")->");
     if (s.rfind("fn(", 0) != 0 || arrow == std::string::npos) return std::nullopt;
@@ -187,7 +190,7 @@ std::optional<CbSlot> parse_cb_slot(const std::string &slot) {
 }
 
 std::string c_type_str(const std::string &raw) {
-    const std::string t = norm_slot(raw);
+    std::string t = norm_slot(raw);
     if (t == "none") return "none";
     if (t.rfind("fn(", 0) == 0 || t.starts_with("ptr[")) return "ptr";
     if (t == "str" || t == "ptr" || t == "own ptr" || t == "&ptr" || t == "out ptr") return "ptr";

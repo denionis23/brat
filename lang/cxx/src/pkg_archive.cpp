@@ -36,12 +36,30 @@ bool is_win_device(std::string_view low) {
 
 bool lower_hex_sha(std::string_view v) {
     if (v.size() != 64) return false;
-    for (char c : v)
-        if (!((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f'))) return false;
+    for (char ch : v) {
+        const bool hex = (ch >= '0' && ch <= '9') || (ch >= 'a' && ch <= 'f');
+        if (!hex) return false;
+    }
     return true;
 }
 
 namespace {
+template <typename... Parts>
+static std::string str_cat(const Parts &...parts) {
+    std::string out;
+    out.reserve((std::string_view(parts).size() + ... + size_t{0}));
+    (out.append(std::string_view(parts)), ...);
+    return out;
+}
+
+bool is_ascii_alpha(char ch) {
+    return (ch >= 'A' && ch <= 'Z') || (ch >= 'a' && ch <= 'z');
+}
+
+bool is_archive_ident_char(char ch) {
+    return is_ascii_alpha(ch) || (ch >= '0' && ch <= '9') || ch == '_';
+}
+
 bool valid_utf8(std::string_view s) {
     size_t i = 0;
     const size_t n = s.size();
@@ -192,9 +210,10 @@ bool is_safe_header_filename(std::string_view name) {
         "time.h", "uchar.h", "unistd.h", "wchar.h", "wctype.h", "crt.h",
     };
     if (reserved.contains(ascii_lower(name))) return false;
-    for (char c : name) {
-        const auto u = static_cast<unsigned char>(c);
-        if (!(std::isalnum(u) || c == '_' || c == '-' || c == '.')) return false;
+    for (char ch : name) {
+        const auto uch = static_cast<unsigned char>(ch);
+        const bool allowed = std::isalnum(uch) || ch == '_' || ch == '-' || ch == '.';
+        if (!allowed) return false;
     }
     return true;
 }
@@ -285,7 +304,7 @@ bool find_c_compiler(std::vector<std::string> &cc_out, bool &is_zig, std::string
             return false;
         }
         is_zig = std::filesystem::path(cc_out[0]).filename().string().starts_with("zig") &&
-                 !(cc_out.size() >= 2 && cc_out[1] == "cc");
+                 (cc_out.size() < 2 || cc_out[1] != "cc");
         return true;
     }
     for (const char *cand : {"cc", "gcc", "clang"}) {
@@ -385,7 +404,7 @@ bool parse_archive_manifest(std::string_view raw_bytes,
                 }
                 const std::string k(tape.str_view(key));
                 if (!valid_archive_name(k)) {
-                    error = pkg_name + "/brat.pkg.json has invalid dependency name " + k;
+                    error = str_cat(pkg_name, "/brat.pkg.json has invalid dependency name ", k);
                     return false;
                 }
                 if (tape.is_string(val) && !tape.str_view(val).empty()) {
@@ -396,14 +415,14 @@ bool parse_archive_manifest(std::string_view raw_bytes,
                     const uint32_t sn = tape.get(val, "sha256");
                     if (sn != 0 && !tape.is_null(sn)) {
                         if (!tape.is_string(sn) || !lower_hex_sha(tape.str_view(sn))) {
-                            error = pkg_name + "/brat.pkg.json dependency " + k + " has invalid sha256";
+                            error = str_cat(pkg_name, "/brat.pkg.json dependency ", k, " has invalid sha256");
                             return false;
                         }
                         sha.assign(tape.str_view(sn));
                     }
                     out.dependencies.push_back({k, std::string(tape.str_view(tape.get(val, "url"))), std::move(sha)});
                 } else {
-                    error = pkg_name + "/brat.pkg.json dependency " + k + " must be spec string or {url, sha256}";
+                    error = str_cat(pkg_name, "/brat.pkg.json dependency ", k, " must be spec string or {url, sha256}");
                     return false;
                 }
                 key = tape.at(val).next_sibling;
@@ -458,7 +477,7 @@ bool verify_extracted_bratbinds(const std::map<std::string, std::string> &extrac
     for (const auto &[brel, _] : binds) {
         const std::string mrel = brel.substr(0, brel.size() - 9) + ".brat";
         if (!brats.contains(mrel)) {
-            error = brel + " has no matching " + mrel + " in archive";
+            error = str_cat(brel, " has no matching ", mrel, " in archive");
             return false;
         }
     }
@@ -481,7 +500,7 @@ bool verify_extracted_bratbinds(const std::map<std::string, std::string> &extrac
     for (const auto &mrel : extern_mods) {
         const std::string brel = mrel.substr(0, mrel.size() - 5) + ".bratbind";
         if (!binds.contains(brel)) {
-            error = mrel + " declares C externs without a " + brel + " proof";
+            error = str_cat(mrel, " declares C externs without a ", brel, " proof");
             return false;
         }
     }
@@ -560,7 +579,7 @@ bool verify_extracted_bratbinds(const std::map<std::string, std::string> &extrac
                     const std::string_view htext = bt.str_view(bt.get(hdr, "text"));
                     if (!hname.empty()) {
                         if (!is_safe_header_filename(hname)) {
-                            error = "unsafe or reserved header name '" + hname + "' in " + brel;
+                            error = str_cat("unsafe or reserved header name '", hname, "' in ", brel);
                             return false;
                         }
                         const auto hp = pkg_td / hname;
@@ -575,9 +594,9 @@ bool verify_extracted_bratbinds(const std::map<std::string, std::string> &extrac
             std::vector<std::string> built_objs;
             size_t cs_idx = 0;
             for (const auto &cs : c_sources) {
-                const std::string rel_cs = pkg_name + "/" + cs;
+                const std::string rel_cs = str_cat(pkg_name, "/", cs);
                 if (!valid_archive_relpath(rel_cs, pkg_name)) {
-                    error = "unsafe c_source path " + cs + " in " + pkg_name;
+                    error = str_cat("unsafe c_source path ", cs, " in ", pkg_name);
                     return false;
                 }
                 const std::filesystem::path cpath = td.path / std::filesystem::path(rel_cs);
@@ -591,7 +610,7 @@ bool verify_extracted_bratbinds(const std::map<std::string, std::string> &extrac
                 std::string cc_out;
                 if (!exec_capture(cmd, rc, cc_out) || rc != 0) {
                     if (cc_out.size() > 400) cc_out.resize(400);
-                    error = "c_sources compile failed for " + rel_cs + ": " + cc_out;
+                    error = str_cat("c_sources compile failed for ", rel_cs, ": ", cc_out);
                     return false;
                 }
                 built_objs.push_back(opath.string());
@@ -646,13 +665,10 @@ bool archive_spec_info(std::string_view spec,
 }
 
 bool valid_archive_name(std::string_view value) {
-    if (value.empty() || value.size() > 64 || value.front() < 'A' ||
-        (value.front() > 'Z' && value.front() < 'a') || value.front() > 'z')
+    if (value.empty() || value.size() > 64 || !is_ascii_alpha(value.front()))
         return false;
-    for (char c : value)
-        if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-              (c >= '0' && c <= '9') || c == '_'))
-            return false;
+    for (char ch : value)
+        if (!is_archive_ident_char(ch)) return false;
     const std::string low = ascii_lower(value);
     return low != "std" && !is_win_device(low);
 }
@@ -678,14 +694,10 @@ bool valid_archive_relpath(std::string_view rel, std::string_view archive) {
     for (size_t i = 1; i < parts.size(); ++i) {
         std::string_view stem = parts[i];
         if (i + 1 == parts.size()) stem = stem.substr(0, stem.size() - ext.size());
-        if (stem.empty() || stem.size() > 64 ||
-            !((stem.front() >= 'A' && stem.front() <= 'Z') ||
-              (stem.front() >= 'a' && stem.front() <= 'z')))
+        if (stem.empty() || stem.size() > 64 || !is_ascii_alpha(stem.front()))
             return false;
-        for (char c : stem)
-            if (!((c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') ||
-                  (c >= '0' && c <= '9') || c == '_'))
-                return false;
+        for (char ch : stem)
+            if (!is_archive_ident_char(ch)) return false;
         if (is_win_device(ascii_lower(stem))) return false;
     }
     return true;
@@ -877,9 +889,9 @@ bool extract_tar_package(std::string_view raw_bytes,
     }
     if (!manifest.c_sources.empty()) {
         for (const auto &cs : manifest.c_sources) {
-            const std::string rel_cs = pkg_name + "/" + cs;
+            const std::string rel_cs = str_cat(pkg_name, "/", cs);
             if (!extracted.contains(rel_cs)) {
-                error = pkg_name + "/brat.pkg.json names missing c_source " + cs;
+                error = str_cat(pkg_name, "/brat.pkg.json names missing c_source ", cs);
                 return false;
             }
         }
@@ -1035,7 +1047,8 @@ bool resolve_archive_graph(std::string_view root_spec,
         item.files = std::move(file_hashes);
         item.version = !ref.empty() ? ref : manifest.version;
         item.dependencies = std::move(dep_names);
-        for (const auto &cs : manifest.c_sources) item.c_sources.push_back(pkg_name + "/" + cs);
+        item.c_sources.reserve(manifest.c_sources.size());
+        for (const auto &cs : manifest.c_sources) item.c_sources.push_back(str_cat(pkg_name, "/", cs));
         resolved.emplace(pkg_name, std::move(item));
         order.push_back(pkg_name);
         resolved_name = pkg_name;

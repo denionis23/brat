@@ -215,22 +215,22 @@ struct BitReader {
 };
 
 struct HuffTree {
-    static constexpr int kMaxBits = 15;
-    std::array<uint16_t, kMaxBits + 1> counts{};
+    static constexpr size_t kTableBits = 16;
+    std::array<uint16_t, kTableBits> counts{};
     std::vector<uint16_t> symbols;
-    int max_len = 0;
+    size_t max_len = 0;
 
     bool build(const uint8_t *lengths, size_t num_syms) {
         counts.fill(0);
         max_len = 0;
         size_t total_syms = 0;
-        for (size_t i = 0; i < num_syms; ++i) {
-            const uint8_t l = lengths[i];
-            if (l > kMaxBits) return false;
-            if (l > 0) {
-                counts[l]++;
+        for (size_t idx = 0; idx < num_syms; ++idx) {
+            const size_t len = lengths[idx];
+            if (len >= counts.size()) return false;
+            if (len > 0) {
+                counts[len]++;
                 total_syms++;
-                if (l > max_len) max_len = l;
+                if (len > max_len) max_len = len;
             }
         }
         if (total_syms == 0) {
@@ -238,36 +238,36 @@ struct HuffTree {
             return true;
         }
         int left = 1;
-        for (int b = 1; b <= kMaxBits; ++b) {
-            left = (left << 1) - int(counts[b]);
+        for (size_t bits = 1; bits < counts.size(); ++bits) {
+            left = (left << 1) - static_cast<int>(counts[bits]);
             if (left < 0) return false;
         }
-        std::array<uint16_t, kMaxBits + 1> offs{};
+        std::array<uint16_t, kTableBits> offs{};
         uint16_t acc = 0;
-        for (int b = 1; b <= kMaxBits; ++b) {
-            offs[b] = acc;
-            acc = static_cast<uint16_t>(acc + counts[b]);
+        for (size_t bits = 1; bits < counts.size(); ++bits) {
+            offs[bits] = acc;
+            acc = static_cast<uint16_t>(acc + counts[bits]);
         }
         symbols.assign(total_syms, 0);
-        for (size_t i = 0; i < num_syms; ++i) {
-            const uint8_t l = lengths[i];
-            if (l > 0) symbols[offs[l]++] = static_cast<uint16_t>(i);
+        for (size_t idx = 0; idx < num_syms; ++idx) {
+            const size_t len = lengths[idx];
+            if (len > 0) symbols[offs[len]++] = static_cast<uint16_t>(idx);
         }
         return true;
     }
 
     bool decode(BitReader &br, uint16_t &sym) const {
         if (symbols.empty()) return false;
-        int code = 0;
-        int first = 0;
-        int index = 0;
-        for (int len = 1; len <= max_len; ++len) {
+        size_t code = 0;
+        size_t first = 0;
+        size_t index = 0;
+        for (size_t len = 1; len <= max_len; ++len) {
             uint32_t bit = 0;
             if (!br.read_bits(1, bit)) return false;
-            code |= int(bit);
-            const int cnt = counts[len];
-            if (code - cnt < first) {
-                sym = symbols[static_cast<size_t>(index + (code - first))];
+            code |= static_cast<size_t>(bit);
+            const size_t cnt = counts[len];
+            if (code < first + cnt) {
+                sym = symbols[index + (code - first)];
                 return true;
             }
             index += cnt;
@@ -771,7 +771,7 @@ bool extract_targz_raw(std::string_view gz_bytes,
             err = "corrupt tar.gz archive: truncated member payload";
             return false;
         }
-        const std::string_view payload(tar.data() + pos, static_cast<size_t>(raw_size));
+        const std::string_view payload = std::string_view(tar).substr(pos, static_cast<size_t>(raw_size));
         const size_t padded = (static_cast<size_t>(raw_size) + 511u) & ~size_t(511u);
         pos += std::min(padded, n - pos);
 
@@ -817,7 +817,13 @@ bool extract_targz_raw(std::string_view gz_bytes,
             const std::string base = tar_cstr(hdr, 100);
             const bool is_ustar = std::memcmp(hdr + 257, "ustar", 5) == 0;
             const std::string pref = is_ustar ? tar_cstr(hdr + 345, 155) : std::string();
-            name = pref.empty() ? base : (pref + "/" + base);
+            if (pref.empty()) {
+                name = base;
+            } else {
+                name = pref;
+                name += '/';
+                name += base;
+            }
         }
         const bool had_link = next_has_link;
         next_longname.clear();
@@ -1077,7 +1083,7 @@ void classify_sockaddr(const struct sockaddr *sa, bool &non_public, bool &always
             non_public = true;
             return;
         }
-        if (z0_9 && b[10] == 0 && b[11] == 0 && !(b[12] == 0 && b[13] == 0 && b[14] == 0 && b[15] == 1)) {
+        if (z0_9 && b[10] == 0 && b[11] == 0 && (b[12] != 0 || b[13] != 0 || b[14] != 0 || b[15] != 1)) {
             uint32_t v4 = (uint32_t(b[12]) << 24) | (uint32_t(b[13]) << 16) |
                           (uint32_t(b[14]) << 8) | uint32_t(b[15]);
             classify_ipv4_host_order(v4, non_public, always_blocked);
@@ -1784,7 +1790,7 @@ bool fetch_http_single(const ParsedUrl &u,
         body_out.clear();
         return true;
     }
-    const std::string_view raw_body(raw.data() + hdr_end, raw.size() - hdr_end);
+    const std::string_view raw_body = std::string_view(raw).substr(hdr_end);
     if (chunked) {
         return decode_chunked_body(raw_body, body_out, max_bytes, err);
     }
@@ -1880,18 +1886,28 @@ bool fetch_url(const std::string &url,
     bool started_https = false;
     std::string init_host;
     bool init_internal = false;
+    auto set_fetch_err = [&](std::string_view detail) {
+        err.clear();
+        err.reserve(url.size() + detail.size() + 8);
+        err.append("fetch ");
+        err.append(url);
+        err.append(": ");
+        err.append(detail);
+    };
     for (int hop = 0; hop <= 5; ++hop) {
         ParsedUrl pu;
         std::string perr;
         if (!parse_http_url(cur_url, pu, perr)) {
-            err = "fetch " + url + ": " + perr;
+            set_fetch_err(perr);
             return false;
         }
         if (hop == 0) {
             started_https = (pu.scheme == "https");
             init_host = ascii_lower(pu.host);
         } else if (started_https && pu.scheme != "https") {
-            err = "fetch " + url + ": refusing HTTPS downgrade redirect to " + cur_url;
+            std::string detail = "refusing HTTPS downgrade redirect to ";
+            detail += cur_url;
+            set_fetch_err(detail);
             return false;
         } else if (pu.scheme == "https") {
             started_https = true;
@@ -1903,7 +1919,7 @@ bool fetch_url(const std::string &url,
         std::string loc, body, herr;
         bool conn_internal = false;
         if (!fetch_http_single(pu, block_internal, &conn_internal, status, loc, body, max_bytes, herr)) {
-            err = "fetch " + url + ": " + herr;
+            set_fetch_err(herr);
             return false;
         }
         if (hop == 0) init_internal = conn_internal;

@@ -12,6 +12,8 @@
 #include <xlocale.h>
 #endif
 
+#include <initializer_list>
+#include <string_view>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -24,6 +26,15 @@ namespace {
 bool is_name(const Tok &t) { return t.kind == TK::Id || t.kind == TK::Kw; }
 
 std::string to_str(std::string_view v) { return std::string(v); }
+
+std::string join_parts(std::initializer_list<std::string_view> parts) {
+    size_t total = 0;
+    for (std::string_view part : parts) total += part.size();
+    std::string out;
+    out.reserve(total);
+    for (std::string_view part : parts) out.append(part);
+    return out;
+}
 
 double parse_c_double(const char *s) {
 #if defined(_MSC_VER)
@@ -446,7 +457,7 @@ private:
     std::string new_name(const char *what) {
         const Tok &c = peek();
         if (c.kind == TK::Eof) fail("unexpected end of file", c.line);
-        if (c.kind != TK::Id && !(c.kind == TK::Kw && c.text == "self"))
+        if (c.kind != TK::Id && (c.kind != TK::Kw || c.text != "self"))
             fail(std::string(what) + " wants a plain name, got '" + to_str(c.text) + "'", c.line);
         return to_str(step().text);
     }
@@ -537,7 +548,7 @@ private:
             if (kw == "extern") { step(); return extern_block(); }
             if (kw == "export") {
                 step();
-                if (!(peek().kind == TK::Kw && at("fn"))) fail("export wants fn");
+                if (peek().kind != TK::Kw || !at("fn")) fail("export wants fn");
                 auto s = std::make_unique<Stmt>();
                 s->k = SK::ExportFn;
                 s->fns.push_back(fn_decl());
@@ -830,8 +841,9 @@ private:
             auto els = else_block();
             std::string tm = fresh('m');
             StmtP rest = els ? std::move(*els) : mk_block({});
-            StmtP node = pat ? build_if(tm, std::move(*pat), std::move(then), std::move(rest), nullptr)
-                             : mk_if(mk_bool(true), std::move(then), std::move(rest));
+            StmtP node;
+            if (pat) node = build_if(tm, std::move(*pat), std::move(then), std::move(rest), nullptr);
+            else node = mk_if(mk_bool(true), std::move(then), std::move(rest));
             std::vector<StmtP> out;
             out.push_back(mk_let_tmp(tm, std::move(scrut), false));
             out.push_back(std::move(node));
@@ -862,8 +874,9 @@ private:
             b->k = SK::Break;
             brk_one.push_back(std::move(b));
             StmtP brk = mk_block(std::move(brk_one));
-            StmtP inner = pat ? build_if(tm, std::move(*pat), std::move(body), std::move(brk), nullptr)
-                              : mk_if(mk_bool(true), std::move(body), std::move(brk));
+            StmtP inner;
+            if (pat) inner = build_if(tm, std::move(*pat), std::move(body), std::move(brk), nullptr);
+            else inner = mk_if(mk_bool(true), std::move(body), std::move(brk));
             std::vector<StmtP> wbody;
             wbody.push_back(mk_let_tmp(tm, std::move(scrut), false));
             wbody.push_back(std::move(inner));
@@ -1033,7 +1046,7 @@ private:
             bool move_word = at("move") || at("ref");
             if (move_word && step().text == "ref") fail("ref returns dangle; return owned");
             std::vector<std::string> toks;
-            while (peek().kind != TK::Eof && !at("}") && !(peek().kind == TK::Kw && at("fn")))
+            while (peek().kind != TK::Eof && !at("}") && (peek().kind != TK::Kw || !at("fn")))
                 toks.push_back(to_str(step().text));
             g.ret = ann_text(toks);
         }
@@ -1061,7 +1074,7 @@ private:
             std::string vname = to_str(v.text);
             for (const auto &prev : variants) {
                 if (prev.name == vname)
-                    fail("duplicate variant '" + vname + "' in enum " + tname, v.line);
+                    fail(join_parts({"duplicate variant '", vname, "' in enum ", tname}), v.line);
             }
             if (structs_.count(vname))
                 fail("variant '" + vname + "' has the name of a struct", v.line);
@@ -1202,7 +1215,7 @@ private:
             want("}");
             return out;
         }
-        if (!(peek().kind == TK::Str || (peek().kind == TK::Kw && at("fn")))) fail("extern wants fn");
+        if (peek().kind != TK::Str && (peek().kind != TK::Kw || !at("fn"))) fail("extern wants fn");
         return one(with_lib(extern_fn(), block_lib));
     }
 
@@ -1235,7 +1248,7 @@ private:
         const std::string value = ann.substr(open + 1, close - open - 1);
         if (w.empty() || value.empty()) return {};
         for (char c : value)
-            if (!(islower(static_cast<unsigned char>(c)) || c == '_')) return {};
+            if (!islower(static_cast<unsigned char>(c)) && c != '_') return {};
         return w + "(" + value + ")";
     }
 
@@ -1265,11 +1278,12 @@ private:
                                         const std::optional<std::string> &ret) {
         std::vector<std::string> out;
         std::vector<std::string> pnames;
+        pnames.reserve(params.size());
         for (const auto &p : params) pnames.push_back(p.name);
         while (peek().kind == TK::Id && is_effect(peek().text)) {
             const std::string word = to_str(step().text);
             if (is_addressed(word)) {
-                if (!at("(")) fail(word + " wants a parameter name, `" + word + "(p)`");
+                if (!at("(")) fail(join_parts({word, " wants a parameter name, `", word, "(p)`"}));
                 step();
                 const std::string arg_name = to_str(peek().text);
                 bool declared = false;
@@ -1281,18 +1295,18 @@ private:
                         if (!list.empty()) list += ", ";
                         list += n;
                     }
-                    fail("`" + word + "(" + arg_name + ")` names no parameter of " + name +
-                         " (params: " + (list.empty() ? "none" : list) + ")");
+                    fail(join_parts({"`", word, "(", arg_name, ")` names no parameter of ", name,
+                                     " (params: ", list.empty() ? std::string_view("none") : std::string_view(list), ")"}));
                 }
                 std::string ann;
                 for (const auto &p : params)
                     if (p.name == arg_name) ann = p.ann.value_or("");
                 if (!points_at_memory(ann))
-                    fail("`" + word + "(" + arg_name + ")` wants a pointer parameter, `" +
-                         arg_name + "` is " + (ann.empty() ? "untyped" : ann));
+                    fail(join_parts({"`", word, "(", arg_name, ")` wants a pointer parameter, `",
+                                     arg_name, "` is ", ann.empty() ? std::string_view("untyped") : std::string_view(ann)}));
                 step();
                 want(")");
-                out.push_back(word + ":" + arg_name);
+                out.push_back(join_parts({word, ":", arg_name}));
             } else {
                 out.push_back(word);
             }
@@ -1300,7 +1314,7 @@ private:
         if (std::count(out.begin(), out.end(), std::string("pure"))) {
             for (const auto &eff : out)
                 if (eff.starts_with("writes:"))
-                    fail("`pure` contradicts `" + effect_text(eff) + "` on " + name);
+                    fail(join_parts({"`pure` contradicts `", effect_text(eff), "` on ", name}));
             bool has_move_param = false;
             for (const auto &p : params)
                 if (p.mode == Mode::Move) has_move_param = true;
@@ -1310,27 +1324,27 @@ private:
         for (const auto &eff : out) {
             if (eff.starts_with("borrows:")) {
                 const std::string bp = eff.substr(8);
-                if (owned) fail("`" + effect_text(eff) + "` contradicts `-> move` on " + name);
+                if (owned) fail(join_parts({"`", effect_text(eff), "` contradicts `-> move` on ", name}));
                 if (!ret || !points_at_memory(*ret))
-                    fail("`" + effect_text(eff) + "` wants a pointer result on " + name +
-                         ", got " + (ret && !ret->empty() ? *ret : "none"));
+                    fail(join_parts({"`", effect_text(eff), "` wants a pointer result on ", name,
+                                     ", got ", ret && !ret->empty() ? std::string_view(*ret) : std::string_view("none")}));
                 for (const auto &p : params)
                     if (p.name == bp && p.mode == Mode::Move)
-                        fail("`" + effect_text(eff) + "` contradicts `move` on parameter `" + bp +
-                             "` of " + name);
+                        fail(join_parts({"`", effect_text(eff), "` contradicts `move` on parameter `", bp,
+                                         "` of ", name}));
             }
         }
         for (const auto &eff : out)
             if (eff.starts_with("reads:"))
                 if (std::count(out.begin(), out.end(), "writes:" + eff.substr(6)))
-                    fail("`" + name + "` both reads and writes `" + eff.substr(6) + "`");
+                    fail(join_parts({"`", name, "` both reads and writes `", eff.substr(6), "`"}));
         for (const auto &eff : out)
             if (std::count(out.begin(), out.end(), eff) > 1)
-                fail("`" + effect_text(eff) + "` declared twice on " + name);
+                fail(join_parts({"`", effect_text(eff), "` declared twice on ", name}));
         for (const auto &[word, values] : contracts())
             if (peek().kind == TK::Id && to_str(peek().text) == word)
-                fail("`" + word + "(...)` is written on the callback parameter of " + name +
-                     ", not at the end of the declaration");
+                fail(join_parts({"`", word, "(...)` is written on the callback parameter of ", name,
+                                 ", not at the end of the declaration"}));
         return out;
     }
 
@@ -1344,9 +1358,8 @@ private:
                 std::string word, value, suffix;
                 for (const auto &[w, values] : contracts()) {
                     for (const auto &v : values) {
-                        const std::string tail = w + "(" + v + ")";
-                        if (ann.size() >= tail.size() &&
-                            ann.compare(ann.size() - tail.size(), tail.size(), tail) == 0) {
+                        const std::string tail = join_parts({w, "(", v, ")"});
+                        if (ann.ends_with(tail)) {
                             word = w;
                             value = v;
                             suffix = tail;
@@ -1358,18 +1371,19 @@ private:
                 if (suffix.empty()) break;
                 const std::string rest = ann.substr(0, ann.size() - suffix.size());
                 if (rest.rfind("fn(", 0) != 0)
-                    fail("`" + word + "(" + value + ")` wants a callback parameter, `" +
-                         p.name + "` is " + rest);
-                found.push_back(word + ":" + value);
+                    fail(join_parts({"`", word, "(", value, ")` wants a callback parameter, `",
+                                     p.name, "` is ", rest}));
+                found.push_back(join_parts({word, ":", value}));
                 ann = rest;
             }
             const std::string leftover = unknown_contract(ann);
-            if (!leftover.empty()) fail("`" + leftover + "` is not a callback contract (`thread`, `reenter`) on " + name);
+            if (!leftover.empty())
+                fail(join_parts({"`", leftover, "` is not a callback contract (`thread`, `reenter`) on ", name}));
             for (auto it = found.rbegin(); it != found.rend(); ++it) {
                 const std::string key = it->substr(0, it->find(':'));
                 for (const auto &seen : out)
                     if (seen.substr(0, seen.find(':')) == key)
-                        fail("`" + key + "` declared twice on " + name);
+                        fail(join_parts({"`", key, "` declared twice on ", name}));
                 out.push_back(*it);
             }
             p.ann = ann;
@@ -1469,7 +1483,7 @@ private:
     StmtP extern_fn() {
         std::optional<std::string> lib;
         if (peek().kind == TK::Str) lib = unquoted(step().text);
-        if (!(peek().kind == TK::Kw && at("fn"))) fail("extern wants fn");
+        if (peek().kind != TK::Kw || !at("fn")) fail("extern wants fn");
         step();
         std::string name = c_ident("extern fn name", true);
         want("(");

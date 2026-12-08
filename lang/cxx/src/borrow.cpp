@@ -10,13 +10,31 @@
 
 #include <algorithm>
 #include <cstddef>
+#include <initializer_list>
 #include <string>
+#include <string_view>
 #include <memory>
 #include <unordered_map>
 #include <utility>
 #include <vector>
 
 namespace {
+std::string join_parts(std::initializer_list<std::string_view> parts) {
+    size_t total = 0;
+    for (std::string_view part : parts) total += part.size();
+    std::string out;
+    out.reserve(total);
+    for (std::string_view part : parts) out.append(part);
+    return out;
+}
+
+std::string exclusivity_msg(std::string_view subject, std::string_view clash_path,
+                            std::string_view clash_who) {
+    return join_parts({"law of exclusivity: `", subject,
+                       "` borrowed and mutated in one expression (clashes with `", clash_path,
+                       "` used by `", clash_who, "`)"});
+}
+
 const std::set<std::string> BUILTINS = {
     "print", "log.info", "log.warn", "log.error",
     "trace.span",
@@ -359,7 +377,7 @@ std::optional<std::string> infer_expr_ann(const Expr *e, const Decls &decl,
         }
         auto recv_ann = infer_expr_ann(e->kids[0].get(), decl, funcs);
         if (recv_ann) {
-            if (e->b == "copy") return *recv_ann;
+            if (e->b == "copy") return recv_ann;
             if (e->b == "unwrap") {
                 std::string u = unwrap_adt_ann(*recv_ann);
                 if (!u.empty() && u != *recv_ann) return u;
@@ -959,7 +977,7 @@ void check_expr(const Expr *e, Decls &decl, Errs &errs, FnTable &funcs, bool inp
                       undeclared_rel(root_of(e->a), nullptr, &decl, &funcs));
         } else if (e->a == "ptr_of_str" && funcs.sigs.count(e->a) == 0 && !e->kids.empty()) {
             const Expr *a0 = skip_quest(e->kids[0].get());
-            if (!(a0 && (a0->k == EK::Str || a0->k == EK::RStr)) &&
+            if ((!a0 || (a0->k != EK::Str && a0->k != EK::RStr)) &&
                 borrow_srcs(a0, decl, funcs).empty()) {
                 errs.note("`ptr_of_str` wants a string binding or string literal, not a temporary");
             }
@@ -1468,8 +1486,9 @@ void scan_calls(const Expr *e, Decls &decl, Borrows &borrows, Errs &errs, FnTabl
                 errs.note("use of moved `" + v + "`",
                           rel_at(d->moved_line, "`" + v + "` moved here"));
             } else if (d && !d->mut) {
-                errs.note("pass immutable `" + v + "` by address: C may write through `&" +
-                          v + "`, so declare it `let mut " + v + "`");
+                errs.note(join_parts({"pass immutable `", v,
+                                      "` by address: C may write through `&", v,
+                                      "`, so declare it `let mut ", v, "`"}));
             } else {
                 const std::vector<Borrow> *live = borrows.peek(v);
                 if (live && !live->empty()) {
@@ -1576,9 +1595,7 @@ void scan_calls(const Expr *e, Decls &decl, Borrows &borrows, Errs &errs, FnTabl
                     for (const std::string &rp : rpaths) {
                         for (const auto &[mi, mp, mwho] : call_muts) {
                             if (mi != i && paths_conflict(rp, mp)) {
-                                errs.note("law of exclusivity: `" + rp +
-                                          "` borrowed and mutated in one expression (clashes with `" +
-                                          mp + "` used by `" + mwho + "`)");
+                                errs.note(exclusivity_msg(rp, mp, mwho));
                                 reported_ref_kids.insert(i);
                                 hit = true;
                                 break;
@@ -1690,9 +1707,7 @@ void scan_calls(const Expr *e, Decls &decl, Borrows &borrows, Errs &errs, FnTabl
                             if (paths_conflict(ip, mp)) { own_move = true; break; }
                         }
                         if (!own_move && paths_conflict(owner, mp)) {
-                            errs.note("law of exclusivity: `" + rv +
-                                      "` borrowed and mutated in one expression (clashes with `" +
-                                      mp + "` used by `" + mwho + "`)");
+                            errs.note(exclusivity_msg(rv, mp, mwho));
                             hit = true;
                             break;
                         }
@@ -2560,6 +2575,7 @@ void cut_expr(const Expr &e, int line, std::vector<BorrowDiag> &warns) {
     switch (e.k) {
     case EK::Call: {
         std::vector<const Expr *> items;
+        items.reserve(e.kids.size());
         for (const auto &k : e.kids) items.push_back(k.get());
         cut_list(items, line, warns);
         return;
@@ -2573,12 +2589,14 @@ void cut_expr(const Expr &e, int line, std::vector<BorrowDiag> &warns) {
     case EK::MCall: {
         cut_expr(*e.kids[0], line, warns);
         std::vector<const Expr *> items;
+        if (e.kids.size() > 1) items.reserve(e.kids.size() - 1);
         for (size_t i = 1; i < e.kids.size(); i++) items.push_back(e.kids[i].get());
         cut_list(items, line, warns);
         return;
     }
     case EK::VecLit: {
         std::vector<const Expr *> items;
+        items.reserve(e.kids.size());
         for (const auto &k : e.kids) items.push_back(k.get());
         cut_list(items, line, warns);
         return;
@@ -3070,8 +3088,9 @@ BorrowOut borrow_check(const std::vector<StmtP> &body,
             }
         } else if (node->k == SK::Trait) {
             std::vector<std::string> names;
+            names.reserve(node->sigs.size());
             for (const Sig &g : node->sigs) names.push_back(g.name);
-            traits[node->a] = names;
+            traits[node->a] = std::move(names);
         }
     }
     collect_heads(body, funcs);
@@ -3100,6 +3119,7 @@ BorrowOut borrow_check(const std::vector<StmtP> &body,
             continue;
         }
         std::vector<std::string> have;
+        have.reserve(node->fns.size());
         for (const FnDecl &f : node->fns) have.push_back(f.name.value_or(""));
         if (node->opt1) {
             std::vector<std::string> missing;

@@ -113,8 +113,6 @@ BFN double vtime(void) {
 
 BFN bint vsprint_len(Val v);
 BFN bint vsprint(Val v, char *o);
-BFN bint vsprint_len_q(Val v, bint q);
-BFN bint vsprint_q(Val v, char *o, bint q);
 
 static inline Val _vfield_ic_load(Val v, const char *k, BFieldIC *ic, int retain, int err_nl) {
     if (v.tag == V_STRUCT) {

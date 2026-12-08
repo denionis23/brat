@@ -488,7 +488,7 @@ struct Lowerer {
             return !bad;
         }
         case SK::If: {
-            const Stmt *els = s.els && !(s.els->k == SK::Block && s.els->body.empty())
+            const Stmt *els = s.els && (s.els->k != SK::Block || !s.els->body.empty())
                                   ? s.els.get() : nullptr;
             const Blk tb = new_blk(), join = new_blk(), eb = els ? new_blk() : join;
             cond(*s.e1, tb, eb);

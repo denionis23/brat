@@ -11,6 +11,7 @@
 #include <charconv>
 #include <chrono>
 #include <cctype>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -56,7 +57,7 @@ struct InputLine {
     bool too_long = false;
 };
 
-enum class ReadKind { Message, Eof, Invalid };
+enum class ReadKind : uint8_t { Message, Eof, Invalid };
 
 struct ReadResult {
     ReadKind kind = ReadKind::Invalid;

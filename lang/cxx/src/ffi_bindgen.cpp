@@ -12,6 +12,15 @@ namespace native_ffi {
 namespace {
 namespace fs = std::filesystem;
 
+template <typename... Parts>
+static std::string str_cat(const Parts &...parts) {
+    std::string out;
+    out.reserve((std::string_view(parts).size() + ... + size_t{0}));
+    (out.append(std::string_view(parts)), ...);
+    return out;
+}
+
+
 static std::string trim_s(std::string_view s) { return trim_c_ws(s); }
 static bool ident0(char c) { return is_c_ident0(c); }
 static bool identc(char c) { return is_c_identc(c); }
@@ -19,21 +28,21 @@ static bool bindgen_name_ok(std::string_view name, bool is_fn = false) {
     return is_valid_brat_ffi_ident(name, is_fn);
 }
 
-static std::vector<std::string> struct_topo_order(const CDecl &cdecl, const TargetModel &tm) {
+static std::vector<std::string> struct_topo_order(const CDecl &decl, const TargetModel &tm) {
     std::vector<std::string> order;
     std::set<std::string> seen;
     std::function<void(const std::string &, int)> visit = [&](const std::string &name, int depth) {
-        if (depth > 64 || seen.count(name) || !cdecl.structs.count(name)) return;
+        if (depth > 64 || seen.count(name) || !decl.structs.count(name)) return;
         seen.insert(name);
-        for (const auto &[_, ctype] : cdecl.structs.at(name)) {
-            auto r = resolve_c_type(&cdecl, ctype, tm);
+        for (const auto &[_, ctype] : decl.structs.at(name)) {
+            auto r = resolve_c_type(&decl, ctype, tm);
             if (r.kind == "struct" && !r.extra.empty() && r.extra != name) visit(r.extra, depth + 1);
             else if (r.kind == "array" && r.arr_elem_k == "struct" && !r.arr_elem_e.empty() && r.arr_elem_e != name)
                 visit(r.arr_elem_e, depth + 1);
         }
         order.push_back(name);
     };
-    for (const auto &[nm, _] : cdecl.structs) visit(nm, 0);
+    for (const auto &[nm, _] : decl.structs) visit(nm, 0);
     return order;
 }
 
@@ -46,10 +55,10 @@ static std::optional<std::string> brat_scalar_of(std::string_view k) {
     return std::nullopt;
 }
 
-static std::optional<std::string> cb_ptr_to_brat(const CDecl &cdecl,
+static std::optional<std::string> cb_ptr_to_brat(const CDecl &decl,
                                                  std::string_view slot_ctype,
                                                  const ResolvedCType &rc) {
-    if (is_const_pointee(slot_ctype, &cdecl)) return std::nullopt;
+    if (is_const_pointee(slot_ctype, &decl)) return std::nullopt;
     if (rc.opaque) return std::string("ptr");
     static const std::set<std::string_view> kPrim = {
         "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "usize", "f32", "f64", "bool"
@@ -60,14 +69,14 @@ static std::optional<std::string> cb_ptr_to_brat(const CDecl &cdecl,
     return "ptr[" + rc.extra + "]";
 }
 
-static std::optional<std::string> c_cb_to_brat(const CDecl &cdecl,
+static std::optional<std::string> c_cb_to_brat(const CDecl &decl,
                                                std::string_view ctype,
                                                const std::set<std::string> &used_structs,
                                                const TargetModel &tm) {
     std::string cret;
     std::vector<std::string> cparams;
-    if (!parse_c_callback(ctype, &cdecl, cret, cparams)) return std::nullopt;
-    auto rr = resolve_c_type(&cdecl, cret, tm);
+    if (!parse_c_callback(ctype, &decl, cret, cparams)) return std::nullopt;
+    auto rr = resolve_c_type(&decl, cret, tm);
     std::string bret;
     if (rr.kind == "none") {
         bret.clear();
@@ -75,7 +84,7 @@ static std::optional<std::string> c_cb_to_brat(const CDecl &cdecl,
         if (!used_structs.count(rr.extra)) return std::nullopt;
         bret = rr.extra;
     } else if (rr.kind == "ptr") {
-        auto bp = cb_ptr_to_brat(cdecl, cret, rr);
+        auto bp = cb_ptr_to_brat(decl, cret, rr);
         if (!bp) return std::nullopt;
         bret = *bp;
     } else if (auto bs = brat_scalar_of(rr.kind)) {
@@ -86,13 +95,13 @@ static std::optional<std::string> c_cb_to_brat(const CDecl &cdecl,
 
     std::vector<std::string> bparams;
     for (const auto &cp : cparams) {
-        auto pr = resolve_c_type(&cdecl, cp, tm);
+        auto pr = resolve_c_type(&decl, cp, tm);
         if (pr.kind == "none") return std::nullopt;
         if (pr.kind == "struct") {
             if (!used_structs.count(pr.extra)) return std::nullopt;
             bparams.push_back(pr.extra);
         } else if (pr.kind == "ptr") {
-            auto bp = cb_ptr_to_brat(cdecl, cp, pr);
+            auto bp = cb_ptr_to_brat(decl, cp, pr);
             if (!bp) return std::nullopt;
             bparams.push_back(*bp);
         } else if (auto bs = brat_scalar_of(pr.kind)) {
@@ -147,7 +156,7 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
     std::string_view lib,
     bool inline_arrays,
     const TargetModel &tm) {
-    CDecl cdecl = cdecl_in;
+    CDecl decl = cdecl_in;
     std::vector<std::string> out;
     std::vector<std::string> notes;
     auto skip = [&](std::string s) { notes.push_back(std::move(s)); };
@@ -157,7 +166,7 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
     if (!lib.empty()) out.push_back("// library: " + std::string(lib));
 
     std::vector<std::string> const_lines;
-    for (const auto &[cname, cval] : cdecl.consts) {
+    for (const auto &[cname, cval] : decl.consts) {
         if (bindgen_name_ok(cname)) const_lines.push_back("pub const " + cname + " = " + std::to_string(cval));
     }
     if (!const_lines.empty()) {
@@ -167,9 +176,9 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
 
     std::set<std::string> used;
     std::set<std::string> pointer_structs;
-    for (const auto &[nm, fields] : cdecl.structs) {
-        if (!fields.empty() && !cdecl.anon.count(nm) && !cdecl.bitfields.count(nm) &&
-            (inline_arrays || !cdecl.arrays.count(nm)) && bindgen_name_ok(nm))
+    for (const auto &[nm, fields] : decl.structs) {
+        if (!fields.empty() && !decl.anon.count(nm) && !decl.bitfields.count(nm) &&
+            (inline_arrays || !decl.arrays.count(nm)) && bindgen_name_ok(nm))
             pointer_structs.insert(nm);
     }
 
@@ -182,13 +191,13 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
         return "ptr";
     };
 
-    auto c_layouts = compute_c_struct_layout(cdecl, tm);
+    auto c_layouts = compute_c_struct_layout(decl, tm);
     std::map<std::string, std::vector<std::pair<std::string, std::string>>> emitted_so_far;
     std::vector<std::string> emitted_order;
     std::vector<std::string> struct_lines;
 
-    for (const auto &name : struct_topo_order(cdecl, tm)) {
-        const auto &fields = cdecl.structs.at(name);
+    for (const auto &name : struct_topo_order(decl, tm)) {
+        const auto &fields = decl.structs.at(name);
         if (!bindgen_name_ok(name)) {
             skip(name + ": a C struct name the BRAT parser reads as a keyword");
             continue;
@@ -197,22 +206,22 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
             skip("struct " + name + " has no body in the header: declared as `ptr`");
             continue;
         }
-        if (cdecl.arrays.count(name) && !inline_arrays) {
+        if (decl.arrays.count(name) && !inline_arrays) {
             skip("struct " + name + " has inline array fields: not representable as an extern struct");
             continue;
         }
-        if (cdecl.bitfields.count(name)) {
+        if (decl.bitfields.count(name)) {
             std::string bf_desc;
-            const auto &bfs = cdecl.bitfields.at(name);
+            const auto &bfs = decl.bitfields.at(name);
             for (size_t i = 0; i < bfs.size(); ++i) {
                 if (i) bf_desc += ", ";
                 bf_desc += (bfs[i].name.empty() ? "<pad>" : bfs[i].name) + ":" + bfs[i].width;
             }
-            skip("struct " + name + " has C bitfield(s) (" + bf_desc + "): not byte-addressed, declared as `ptr`");
+            skip(str_cat("struct ", name, " has C bitfield(s) (", bf_desc, "): not byte-addressed, declared as `ptr`"));
             continue;
         }
-        if (cdecl.anon.count(name)) {
-            if (cdecl.arrays.count(name)) {
+        if (decl.anon.count(name)) {
+            if (decl.arrays.count(name)) {
                 skip("struct " + name + " has inline array fields: not representable as an extern struct");
             } else {
                 skip("struct " + name + " holds an anonymous union or struct: no BRAT field name for it, so the record is not declared");
@@ -223,14 +232,14 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
         std::vector<std::pair<std::string, std::string>> members;
         bool ok = true;
         for (const auto &[fname, ctype] : fields) {
-            auto r = resolve_c_type(&cdecl, ctype, tm);
+            auto r = resolve_c_type(&decl, ctype, tm);
             if (r.kind == "struct" && r.extra == name) {
                 skip("struct " + name + " contains itself: declared as `ptr`");
                 ok = false;
                 break;
             }
             if (!bindgen_name_ok(fname)) {
-                skip(name + "." + fname + ": a C member name the BRAT parser reads as a keyword");
+                skip(str_cat(name, ".", fname, ": a C member name the BRAT parser reads as a keyword"));
                 ok = false;
                 break;
             }
@@ -240,15 +249,15 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
                 if (r.arr_elem_k == "struct" && used.count(r.arr_elem_e)) eb = r.arr_elem_e;
                 else if (auto bs = brat_scalar_of(r.arr_elem_k); bs && *bs != "none") eb = *bs;
                 if (eb.empty()) {
-                    skip("struct " + name + "." + fname + ": array `" + ctype + "` has no BRAT spelling");
+                    skip(str_cat("struct ", name, ".", fname, ": array `", ctype, "` has no BRAT spelling"));
                     ok = false;
                     break;
                 }
                 b = eb + "[" + std::to_string(r.arr_count) + "]";
             } else if (r.kind == "fn") {
-                auto cb_b = c_cb_to_brat(cdecl, ctype, used, tm);
+                auto cb_b = c_cb_to_brat(decl, ctype, used, tm);
                 if (!cb_b) {
-                    skip("struct " + name + "." + fname + ": callback `" + trim_s(ctype) + "` has no BRAT spelling");
+                    skip(str_cat("struct ", name, ".", fname, ": callback `", trim_s(ctype), "` has no BRAT spelling"));
                     ok = false;
                     break;
                 }
@@ -258,14 +267,14 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
             } else if (r.kind == "struct") {
                 if (used.count(r.extra)) b = r.extra;
                 else {
-                    skip("struct " + name + "." + fname + ": `" + ctype + "` has no BRAT spelling");
+                    skip(str_cat("struct ", name, ".", fname, ": `", ctype, "` has no BRAT spelling"));
                     ok = false;
                     break;
                 }
             } else if (auto bs = brat_scalar_of(r.kind); bs && *bs != "none") {
                 b = *bs;
             } else {
-                skip("struct " + name + "." + fname + ": `" + ctype + "` has no BRAT spelling");
+                skip(str_cat("struct ", name, ".", fname, ": `", ctype, "` has no BRAT spelling"));
                 ok = false;
                 break;
             }
@@ -278,17 +287,17 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
         }
 
         if (ok && !members.empty()) {
-            if (cdecl.pack_align.count(name) && cdecl.pack_align.at(name) > 1 && !cdecl.unions.count(name)) {
+            if (decl.pack_align.count(name) && decl.pack_align.at(name) > 1 && !decl.unions.count(name)) {
                 auto probe_map = emitted_so_far;
                 probe_map[name] = members;
-                auto b_lays = compute_brat_struct_layout(probe_map, cdecl.packed, cdecl.unions, tm);
+                auto b_lays = compute_brat_struct_layout(probe_map, decl.packed, decl.unions, tm);
                 if (c_layouts.count(name) && b_lays.count(name)) {
                     const auto &cl = c_layouts.at(name);
                     const auto &bl = b_lays.at(name);
                     if (cl.size != bl.size || cl.align != bl.align || cl.slots != bl.slots) {
                         pointer_structs.erase(name);
-                        cdecl.anon.insert(name);
-                        skip("struct " + name + ": #pragma pack(" + std::to_string(cdecl.pack_align.at(name)) +
+                        decl.anon.insert(name);
+                        skip("struct " + name + ": #pragma pack(" + std::to_string(decl.pack_align.at(name)) +
                              ") layout (" + std::to_string(cl.size) + "B, align " + std::to_string(cl.align) +
                              ") differs from natural alignment");
                         continue;
@@ -306,8 +315,8 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
     };
     for (const auto &name : emitted_order) {
         auto &members = emitted_so_far.at(name);
-        std::string kw = cdecl.unions.count(name) ? "extern union"
-                       : (cdecl.packed.count(name) ? "extern packed struct" : "extern struct");
+        std::string kw = decl.unions.count(name) ? "extern union"
+                       : (decl.packed.count(name) ? "extern packed struct" : "extern struct");
         std::string mjoined;
         for (size_t i = 0; i < members.size(); ++i) {
             auto &mty = members[i].second;
@@ -318,22 +327,22 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
             if (i) mjoined += ", ";
             mjoined += members[i].first + ": " + mty;
         }
-        struct_lines.push_back(kw + " " + name + " { " + mjoined + " }");
+        struct_lines.push_back(str_cat(kw, " ", name, " { ", mjoined, " }"));
     }
     for (auto &sl : struct_lines) out.push_back(std::move(sl));
     out.emplace_back();
 
     std::vector<std::string> fn_lines;
-    for (const auto &[name, fn] : cdecl.fns) {
+    for (const auto &[name, fn] : decl.fns) {
         if (!bindgen_name_ok(name, true)) {
             skip(name + ": a C function name the BRAT parser reads as a keyword");
             continue;
         }
-        if (cdecl.abi_unsupported.count(name)) {
-            skip(name + ": non-standard ABI (" + cdecl.abi_unsupported.at(name) + ")");
+        if (decl.abi_unsupported.count(name)) {
+            skip(name + ": non-standard ABI (" + decl.abi_unsupported.at(name) + ")");
             continue;
         }
-        auto rr = resolve_c_type(&cdecl, fn.ret, tm);
+        auto rr = resolve_c_type(&decl, fn.ret, tm);
         std::string ret;
         if (rr.kind == "struct") {
             if (!used.count(rr.extra)) {
@@ -355,14 +364,14 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
         bool bad = false;
         for (size_t i = 0; i < fn.params.size(); ++i) {
             const auto &cp = fn.params[i];
-            auto pr = resolve_c_type(&cdecl, cp, tm);
+            auto pr = resolve_c_type(&decl, cp, tm);
             std::string b;
             if (pr.kind == "none") {
                 skip(name + ": a `void` parameter");
                 bad = true;
                 break;
             } else if (pr.kind == "fn") {
-                auto cb_b = c_cb_to_brat(cdecl, cp, used, tm);
+                auto cb_b = c_cb_to_brat(decl, cp, used, tm);
                 if (!cb_b) {
                     skip(name + ": callback parameter `" + trim_s(cp) + "` has no BRAT spelling");
                     bad = true;
@@ -389,7 +398,7 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
             if (!bindgen_name_ok(pn, false) || seen_pnames.count(pn))
                 pn = "a" + std::to_string(i);
             seen_pnames.insert(pn);
-            args.push_back(pn + ": " + b);
+            args.push_back(str_cat(pn, ": ", b));
         }
         if (bad) continue;
         if (fn.variadic) args.push_back("..ptr");
@@ -398,7 +407,7 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
             if (i) ajoined += ", ";
             ajoined += args[i];
         }
-        fn_lines.push_back("    extern fn " + name + "(" + ajoined + ") -> " + ret + ";");
+        fn_lines.push_back(str_cat("    extern fn ", name, "(", ajoined, ") -> ", ret, ";"));
     }
 
     if (!fn_lines.empty()) {
@@ -414,7 +423,7 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
 }
 
 std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
-    const CDecl &cdecl,
+    const CDecl &decl,
     std::string_view header_name,
     std::string_view lang,
     std::string_view ,
@@ -428,35 +437,35 @@ std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
     std::vector<LangStruct> structs;
     std::set<std::string> ok_structs;
 
-    for (const auto &name : struct_topo_order(cdecl, tm)) {
-        const auto &fields = cdecl.structs.at(name);
-        if (fields.empty() || cdecl.anon.count(name) || cdecl.bitfields.count(name) || cdecl.unions.count(name)) {
+    for (const auto &name : struct_topo_order(decl, tm)) {
+        const auto &fields = decl.structs.at(name);
+        if (fields.empty() || decl.anon.count(name) || decl.bitfields.count(name) || decl.unions.count(name)) {
             notes.push_back("struct " + name + " has no representable body: skipped");
             continue;
         }
         std::vector<std::pair<std::string, std::string>> rows;
         bool bad = false;
         for (const auto &[fname, ctype] : fields) {
-            auto r = resolve_c_type(&cdecl, ctype, tm);
-            if (r.kind == "struct" && cdecl.structs.count(r.extra) && cdecl.structs.at(r.extra).empty()) {
+            auto r = resolve_c_type(&decl, ctype, tm);
+            if (r.kind == "struct" && decl.structs.count(r.extra) && decl.structs.at(r.extra).empty()) {
                 rows.emplace_back(fname, *lang_scalar_type("ptr", {}, lang));
                 continue;
             }
             if (r.kind == "struct" && !ok_structs.count(r.extra)) {
-                notes.push_back(name + "." + fname + ": `" + trim_s(ctype) + "` has no " + std::string(lang) + " spelling");
+                notes.push_back(str_cat(name, ".", fname, ": `", trim_s(ctype), "` has no ", lang, " spelling"));
                 bad = true;
                 break;
             }
             auto lt = lang_scalar_type(r.kind, r.extra, lang);
             if (!lt) {
-                notes.push_back(name + "." + fname + ": `" + trim_s(ctype) + "` has no " + std::string(lang) + " spelling");
+                notes.push_back(str_cat(name, ".", fname, ": `", trim_s(ctype), "` has no ", lang, " spelling"));
                 bad = true;
                 break;
             }
             rows.emplace_back(fname, *lt);
         }
         if (!bad && !rows.empty()) {
-            structs.push_back({name, std::move(rows), cdecl.packed.count(name) > 0});
+            structs.push_back({name, std::move(rows), decl.packed.count(name) > 0});
             ok_structs.insert(name);
         }
     }
@@ -488,14 +497,18 @@ std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
                 if (i) fstr += ", ";
                 const auto &[fn, ft] = st.rows[i];
                 std::string t_expr = ok_structs.count(ft) ? ft : ("ctypes." + ft);
-                fstr += "(\"" + fn + "\", " + t_expr + ")";
+                fstr.append("(\"");
+                fstr.append(fn);
+                fstr.append("\", ");
+                fstr.append(t_expr);
+                fstr.push_back(')');
             }
             out.push_back("    _fields_ = [" + fstr + "]");
             out.emplace_back();
         }
         std::vector<std::string> fns;
-        for (const auto &[name, fn] : cdecl.fns) {
-            auto rr = resolve_c_type(&cdecl, fn.ret, tm);
+        for (const auto &[name, fn] : decl.fns) {
+            auto rr = resolve_c_type(&decl, fn.ret, tm);
             std::optional<std::string> rt = (rr.kind == "none") ? std::optional<std::string>("None")
                                                                 : lang_scalar_type(rr.kind, rr.extra, "python");
             if (rr.kind == "struct" && !ok_structs.count(rr.extra)) rt = std::nullopt;
@@ -506,7 +519,7 @@ std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
             std::vector<std::string> args;
             bool bad = false;
             for (const auto &cp : fn.params) {
-                auto pr = resolve_c_type(&cdecl, cp, tm);
+                auto pr = resolve_c_type(&decl, cp, tm);
                 if (pr.kind == "none") { bad = true; break; }
                 auto pt = lang_scalar_type(pr.kind, pr.extra, "python");
                 if (pr.kind == "struct" && !ok_structs.count(pr.extra)) pt = std::nullopt;
@@ -548,13 +561,13 @@ std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
         for (const auto &st : structs) {
             out.push_back(st.packed ? "#[repr(C, packed)]" : "#[repr(C)]");
             out.push_back("pub struct " + st.name + " {");
-            for (const auto &[fn, ft] : st.rows) out.push_back("    pub " + fn + ": " + ft + ",");
+            for (const auto &[fn, ft] : st.rows) out.push_back(str_cat("    pub ", fn, ": ", ft, ","));
             out.push_back("}");
             out.emplace_back();
         }
         out.push_back("extern \"C\" {");
-        for (const auto &[name, fn] : cdecl.fns) {
-            auto rr = resolve_c_type(&cdecl, fn.ret, tm);
+        for (const auto &[name, fn] : decl.fns) {
+            auto rr = resolve_c_type(&decl, fn.ret, tm);
             std::optional<std::string> rt = (rr.kind == "none") ? std::optional<std::string>("()")
                                                                 : lang_scalar_type(rr.kind, rr.extra, "rust");
             if (rr.kind == "struct" && !ok_structs.count(rr.extra)) rt = std::nullopt;
@@ -566,7 +579,7 @@ std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
             bool bad = false;
             for (size_t i = 0; i < fn.params.size(); ++i) {
                 const auto &cp = fn.params[i];
-                auto pr = resolve_c_type(&cdecl, cp, tm);
+                auto pr = resolve_c_type(&decl, cp, tm);
                 auto pt = (pr.kind == "none") ? std::nullopt : lang_scalar_type(pr.kind, pr.extra, "rust");
                 if (pr.kind == "struct" && !ok_structs.count(pr.extra)) pt = std::nullopt;
                 if (!pt) {
@@ -580,7 +593,7 @@ std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
             if (fn.variadic) args.push_back("...");
             std::string aj;
             for (size_t i = 0; i < args.size(); ++i) { if (i) aj += ", "; aj += args[i]; }
-            out.push_back("    pub fn " + name + "(" + aj + ") -> " + *rt + ";");
+            out.push_back(str_cat("    pub fn ", name, "(", aj, ") -> ", *rt, ";"));
         }
         out.push_back("}");
         out.emplace_back();
@@ -624,7 +637,7 @@ std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
     out.emplace_back();
     out.push_back("type (");
     for (const auto &st : structs) {
-        std::string c_sp = (cdecl.tags.count(st.name) && !cdecl.aliases.count(st.name))
+        std::string c_sp = (decl.tags.count(st.name) && !decl.aliases.count(st.name))
             ? ("C.struct_" + st.name) : ("C." + st.name);
         out.push_back("\t" + st.name + " = " + c_sp);
     }
@@ -632,8 +645,8 @@ std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
     out.emplace_back();
 
     bool needs_unsafe = false;
-    for (const auto &[name, fn] : cdecl.fns) {
-        auto rr = resolve_c_type(&cdecl, fn.ret, tm);
+    for (const auto &[name, fn] : decl.fns) {
+        auto rr = resolve_c_type(&decl, fn.ret, tm);
         std::optional<std::string> rt = (rr.kind == "none") ? std::nullopt : lang_scalar_type(rr.kind, rr.extra, "go");
         if (rr.kind == "struct" && !ok_structs.count(rr.extra)) rt = std::nullopt;
         if (rr.kind != "none" && !rt) {
@@ -645,7 +658,7 @@ std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
         bool uses_unsafe = (rt && *rt == "void*");
         for (size_t i = 0; i < fn.params.size(); ++i) {
             const auto &cp = fn.params[i];
-            auto pr = resolve_c_type(&cdecl, cp, tm);
+            auto pr = resolve_c_type(&decl, cp, tm);
             auto pt = (pr.kind == "none") ? std::nullopt : lang_scalar_type(pr.kind, pr.extra, "go");
             if (pr.kind == "struct" && !ok_structs.count(pr.extra)) pt = std::nullopt;
             if (!pt) {
@@ -666,9 +679,9 @@ std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
         }
         std::string aj;
         for (size_t i = 0; i < args.size(); ++i) { if (i) aj += ", "; aj += args[i]; }
-        std::string call = (rt ? "return " : "") + std::string("C.") + name + "(" + call_args + ")";
-        out.push_back("// " + name + " mirrors the C declaration; cgo checks the ABI.");
-        out.push_back("func " + name + "C(" + aj + ")" + rs + " { " + call + " }");
+        std::string call = str_cat(rt ? "return " : "", "C.", name, "(", call_args, ")");
+        out.push_back(str_cat("// ", name, " mirrors the C declaration; cgo checks the ABI."));
+        out.push_back(str_cat("func ", name, "C(", aj, ")", rs, " { ", call, " }"));
     }
     out.emplace_back();
     if (needs_unsafe) out.insert(out.begin() + static_cast<ptrdiff_t>(import_c_idx + 1), "import \"unsafe\"");
@@ -688,7 +701,7 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
             src.push_back(' ');
         } else if (i + 1 < raw_src.size() && raw_src[i] == '/' && raw_src[i + 1] == '*') {
             i += 2;
-            while (i + 1 < raw_src.size() && !(raw_src[i] == '*' && raw_src[i + 1] == '/')) {
+            while (i + 1 < raw_src.size() && (raw_src[i] != '*' || raw_src[i + 1] != '/')) {
                 if (raw_src[i] == '\n') src.push_back('\n');
                 ++i;
             }
@@ -819,7 +832,7 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
             std::string fnm = trim_s(std::string_view(pt).substr(0, col));
             std::string fty = trim_s(std::string_view(pt).substr(col + 1));
             if (!bindgen_name_ok(fnm)) {
-                skipped.push_back(name + "." + fnm + ": a Rust field name the BRAT parser reads as a keyword");
+                skipped.push_back(str_cat(name, ".", fnm, ": a Rust field name the BRAT parser reads as a keyword"));
                 bad_field_kw = true;
                 break;
             }
@@ -879,7 +892,7 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
                 char *ep = nullptr;
                 errno = 0;
                 long long v = std::strtoll(vs.c_str(), &ep, 0);
-                if (errno == ERANGE || !ep || *ep != '\0') { skipped.push_back(name + ": cannot read variant `" + pt + "`"); continue; }
+                if (errno == ERANGE || !ep || *ep != '\0') { skipped.push_back(str_cat(name, ": cannot read variant `", pt, "`")); continue; }
                 nxt = v;
             }
             if (bindgen_name_ok(vnm)) vars.emplace_back(vnm, nxt);
@@ -911,7 +924,7 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
                     ok_st = false;
                     break;
                 }
-                fl.push_back(fnm + ": " + bty);
+                fl.push_back(str_cat(fnm, ": ", bty));
             }
             if (ok_st && !fl.empty()) valid_structs.emplace_back(name, std::move(fl));
         }
@@ -927,7 +940,7 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
         for (const auto &[fnm, fty] : rfields) {
             auto [_bty, safe] = map_rust_type(fty, known_structs, known_enums);
             if (!safe || _bty == name) {
-                skipped.push_back(name + "." + fnm + ": `" + fty + "` has no C layout");
+                skipped.push_back(str_cat(name, ".", fnm, ": `", fty, "` has no C layout"));
                 break;
             }
         }
@@ -968,7 +981,7 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
             std::string rraw = trim_s(std::string_view(src).substr(rs, re - rs));
             auto [bty, safe] = map_rust_type(rraw, known_structs, known_enums);
             if (!safe) {
-                skipped.push_back(name + ": return type `" + rraw + "` has no C layout");
+                skipped.push_back(str_cat(name, ": return type `", rraw, "` has no C layout"));
                 pos = re;
                 continue;
             }
@@ -995,7 +1008,7 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
                 std::string pty = (col == std::string::npos) ? pt : trim_s(std::string_view(pt).substr(col + 1));
                 auto [bty, safe] = map_rust_type(pty, known_structs, known_enums);
                 if (!safe) {
-                    skipped.push_back(name + ": parameter `" + pty + "` has no C layout");
+                    skipped.push_back(str_cat(name, ": parameter `", pty, "` has no C layout"));
                     ok = false;
                     break;
                 }
@@ -1012,13 +1025,13 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
     for (const auto &[name, fl] : valid_structs) {
         std::string fj;
         for (size_t i = 0; i < fl.size(); ++i) { if (i) fj += ", "; fj += fl[i]; }
-        lines.push_back("extern struct " + name + " { " + fj + " }");
+        lines.push_back(str_cat("extern struct ", name, " { ", fj, " }"));
     }
     for (const auto &[ename, vars] : enums) {
         const std::string er = enum_reprs.count(ename) ? enum_reprs.at(ename) : "i32";
         lines.emplace_back();
         for (const auto &[vnm, vval] : vars)
-            lines.push_back("const " + vnm + ": " + er + " = " + std::to_string(vval));
+            lines.push_back(str_cat("const ", vnm, ": ", er, " = ", std::to_string(vval)));
     }
     lines.emplace_back();
     lines.push_back("extern {");

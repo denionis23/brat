@@ -6,6 +6,7 @@
 #include <cctype>
 #include <cerrno>
 #include <climits>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -14,11 +15,17 @@
 #include <functional>
 #include <sstream>
 
-#ifdef cdecl
-#undef cdecl
-#endif
-
 namespace native_ffi {
+namespace {
+template <typename... Parts>
+static std::string str_cat(const Parts &...parts) {
+    std::string out;
+    out.reserve((std::string_view(parts).size() + ... + size_t{0}));
+    (out.append(std::string_view(parts)), ...);
+    return out;
+}
+}
+
 std::string norm_slot(std::string_view raw, bool strip_cb) {
     std::string s;
     for (char c : raw)
@@ -189,7 +196,7 @@ static std::string strip_comments(std::string_view src) {
             while (i < src.size() && src[i] != '\n') ++i;
         } else if (i + 1 < src.size() && src[i] == '/' && src[i + 1] == '*') {
             i += 2;
-            while (i + 1 < src.size() && !(src[i] == '*' && src[i + 1] == '/')) {
+            while (i + 1 < src.size() && (src[i] != '*' || src[i + 1] != '/')) {
                 if (src[i] == '\n') out.push_back('\n');
                 ++i;
             }
@@ -388,7 +395,7 @@ bool preprocess_header_cc(const std::string &path,
                         argv = std::move(parts);
                         argv[0] = std::move(p);
                         if (fs::path(argv[0]).filename().string().starts_with("zig") &&
-                            !(argv.size() >= 2 && argv[1] == "cc")) {
+                            (argv.size() < 2 || argv[1] != "cc")) {
                             argv.insert(argv.begin() + 1, "cc");
                         }
                         break;
@@ -454,9 +461,7 @@ bool preprocess_header_cc(const std::string &path,
         if (fname.empty() || fname[0] == '<') return false;
         if (fname == path) return true;
         std::error_code ec2;
-        if (!abs_target.empty() && fs::weakly_canonical(fs::absolute(fname, ec2), ec2) == abs_target)
-            return true;
-        return false;
+        return !abs_target.empty() && fs::weakly_canonical(fs::absolute(fname, ec2), ec2) == abs_target;
     };
     auto parse_has_flag3 = [](const std::string &flags) -> bool {
         std::istringstream fss(flags);
@@ -509,7 +514,7 @@ bool preprocess_header_cc(const std::string &path,
         }
     }
 
-    enum class PpMode { Keep, SysKeep, CmdLine, Skip };
+    enum class PpMode : uint8_t { Keep, SysKeep, CmdLine, Skip };
     PpMode mode = PpMode::Keep;
     bool in_root_file = false;
     auto emit_pp_line = [&](const std::string &ln) {
@@ -837,12 +842,12 @@ static std::optional<CInt> eval_c_int(std::string_view expr, const std::map<std:
     return ConstExpr(t, env).eval();
 }
 
-static std::optional<int64_t> eval_pos_dim(std::string_view cnt_s, const CDecl *cdecl) {
+static std::optional<int64_t> eval_pos_dim(std::string_view cnt_s, const CDecl *decl) {
     if (auto fast = parse_pos_dim(cnt_s)) return fast;
     std::map<std::string, CInt> env;
-    if (cdecl) {
-        for (const auto &[k, v] : cdecl->consts) env[k] = static_cast<CInt>(v);
-        for (const auto &[_, items] : cdecl->enums) {
+    if (decl) {
+        for (const auto &[k, v] : decl->consts) env[k] = static_cast<CInt>(v);
+        for (const auto &[_, items] : decl->enums) {
             for (const auto &[ek, ev] : items) env[ek] = static_cast<CInt>(ev);
         }
     }
@@ -1157,11 +1162,13 @@ static bool split_c_decl_type_and_name(std::string_view raw,
             arr_suffix = " *";
         } else {
             if (dim_expr.empty()) {
-                arr_suffix = "[]" + arr_suffix;
+                arr_suffix.insert(0, "[]");
             } else {
                 auto v = eval_c_int(dim_expr, consts);
-                if (v && *v >= 0 && fits_signed_i64(*v)) arr_suffix = "[" + std::to_string(static_cast<int64_t>(*v)) + "]" + arr_suffix;
-                else arr_suffix = "[" + dim_expr + "]" + arr_suffix;
+                if (v && *v >= 0 && fits_signed_i64(*v))
+                    arr_suffix = str_cat("[", std::to_string(static_cast<int64_t>(*v)), "]", arr_suffix);
+                else
+                    arr_suffix = str_cat("[", dim_expr, "]", arr_suffix);
             }
         }
     }
@@ -1293,10 +1300,10 @@ static ResolvedCType base_c_type(std::string_view raw, const TargetModel &tm, in
 static std::string derive_enum_scalar(std::string_view base_type,
                                       bool is_packed,
                                       const std::vector<std::pair<std::string, CInt>> &members,
-                                      const CDecl &cdecl,
+                                      const CDecl &decl,
                                       const TargetModel &tm) {
     if (!base_type.empty()) {
-        auto r = resolve_c_type(&cdecl, base_type, tm);
+        auto r = resolve_c_type(&decl, base_type, tm);
         if (r.kind == "usize") return (tm.ptr == 8) ? "u64" : "u32";
         static const std::set<std::string> kInts = {"i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64"};
         if (kInts.count(r.kind)) return r.kind;
@@ -1380,7 +1387,7 @@ static void parse_struct_body(const std::string &rec_name,
             if (sub_struct) {
                 if (tail.empty()) {
                     std::string af = "anon" + std::to_string(anon_idx++);
-                    std::string synth = rec_name + "__" + af;
+                    std::string synth = str_cat(rec_name, "__", af);
                     out.inline_structs.insert(synth);
                     out.aliases.insert(synth);
                     out.anon_members[{rec_name, af}] = synth;
@@ -1390,7 +1397,7 @@ static void parse_struct_body(const std::string &rec_name,
                     std::string ftype, fname;
                     split_c_decl_type_and_name("int " + tail, consts, ftype, fname, false);
                     if (!fname.empty() && tail.find('*') == std::string::npos) {
-                        std::string synth = rec_name + "__" + fname;
+                        std::string synth = str_cat(rec_name, "__", fname);
                         out.inline_structs.insert(synth);
                         out.aliases.insert(synth);
                         parse_struct_body(synth, inner, sub_union, sub_packed, active_pack, out, consts, depth + 1);
@@ -1836,7 +1843,7 @@ bool parse_c_header(std::string_view raw_text,
                         } else if (tp.find('*') != std::string::npos) {
                             std::string ptype, pname;
                             std::string base_nm = !alias.empty() ? alias : (!tag.empty() ? ("struct " + tag) : "void");
-                            if (split_c_decl_type_and_name(base_nm + " " + tp, const_env, ptype, pname, false) && !pname.empty()) {
+                            if (split_c_decl_type_and_name(str_cat(base_nm, " ", tp), const_env, ptype, pname, false) && !pname.empty()) {
                                 out.aliases.insert(pname);
                                 out.typedefs[pname] = ptype;
                             }
@@ -1978,7 +1985,7 @@ bool parse_c_header(std::string_view raw_text,
                     std::string cb_params = trim_sv(std::string_view(clean_item).substr(
                         match_lp + 1, clean_item.size() - match_lp - 2));
                     std::string dummy_nm;
-                    if (!parse_fnptr_decl(base_ret + " (*__r)(" + cb_params + ")", ret_t, dummy_nm))
+                    if (!parse_fnptr_decl(str_cat(base_ret, " (*__r)(", cb_params, ")"), ret_t, dummy_nm))
                         continue;
                 } else {
                     if (!split_c_decl_type_and_name(head, const_env, ret_t, fn_name, false) || fn_name.empty())
@@ -2032,7 +2039,7 @@ bool parse_c_header(std::string_view raw_text,
 }
 
 namespace {
-static ResolvedCType resolve_c_type_depth(const CDecl *cdecl, std::string_view raw_type, const TargetModel &tm, int depth) {
+static ResolvedCType resolve_c_type_depth(const CDecl *decl, std::string_view raw_type, const TargetModel &tm, int depth) {
     if (depth > 32) return {"invalid", {}, {}, {}, 0};
     std::string t = trim_sv(strip_c_attrs(raw_type));
     if (t.empty()) return {"invalid", {}, {}, {}, 0};
@@ -2042,8 +2049,8 @@ static ResolvedCType resolve_c_type_depth(const CDecl *cdecl, std::string_view r
         std::string elem = trim_sv(std::string_view(t).substr(0, lb));
         std::string cnt_s = trim_sv(std::string_view(t).substr(lb + 1, t.size() - lb - 2));
         if (!elem.empty()) {
-            if (auto cnt = eval_pos_dim(cnt_s, cdecl)) {
-                auto er = resolve_c_type_depth(cdecl, elem, tm, depth + 1);
+            if (auto cnt = eval_pos_dim(cnt_s, decl)) {
+                auto er = resolve_c_type_depth(decl, elem, tm, depth + 1);
                 if (er.kind == "array") {
                     int64_t total = 0;
                     if (!__builtin_mul_overflow(*cnt, er.arr_count, &total) && total <= (1LL << 30))
@@ -2058,7 +2065,7 @@ static ResolvedCType resolve_c_type_depth(const CDecl *cdecl, std::string_view r
 
     std::string cb_ret;
     std::vector<std::string> cb_params;
-    if (parse_c_callback(t, cdecl, cb_ret, cb_params)) {
+    if (parse_c_callback(t, decl, cb_ret, cb_params)) {
         auto words = ident_words(t);
         std::string cleaned;
         for (const auto &w : words) {
@@ -2066,35 +2073,35 @@ static ResolvedCType resolve_c_type_depth(const CDecl *cdecl, std::string_view r
             if (!cleaned.empty()) cleaned.push_back(' ');
             cleaned += w;
         }
-        if (cdecl && cdecl->fn_typedefs.count(cleaned)) return {"fn", cdecl->fn_typedefs.at(cleaned), {}, {}, 0};
+        if (decl && decl->fn_typedefs.count(cleaned)) return {"fn", decl->fn_typedefs.at(cleaned), {}, {}, 0};
         return {"fn", t, {}, {}, 0};
     }
 
     auto b = base_c_type(t, tm);
-    if (!cdecl) return b;
+    if (!decl) return b;
 
     if (b.kind == "typedef") {
-        if (cdecl->fn_typedefs.count(b.extra)) return {"fn", cdecl->fn_typedefs.at(b.extra), {}, {}, 0};
-        if (cdecl->enum_types.count(b.extra)) return {cdecl->enum_types.at(b.extra), {}, {}, {}, 0};
-        if (cdecl->typedefs.count(b.extra)) {
-            std::string target = cdecl->typedefs.at(b.extra);
-            return resolve_c_type_depth(cdecl, target, tm, depth + 1);
+        if (decl->fn_typedefs.count(b.extra)) return {"fn", decl->fn_typedefs.at(b.extra), {}, {}, 0};
+        if (decl->enum_types.count(b.extra)) return {decl->enum_types.at(b.extra), {}, {}, {}, 0};
+        if (decl->typedefs.count(b.extra)) {
+            std::string target = decl->typedefs.at(b.extra);
+            return resolve_c_type_depth(decl, target, tm, depth + 1);
         }
-        if (cdecl->structs.count(b.extra)) return {"struct", b.extra, {}, {}, 0};
+        if (decl->structs.count(b.extra)) return {"struct", b.extra, {}, {}, 0};
     }
-    if (b.kind == "i32" && !b.extra.empty() && cdecl->enum_types.count(b.extra)) {
-        return {cdecl->enum_types.at(b.extra), {}, {}, {}, 0};
+    if (b.kind == "i32" && !b.extra.empty() && decl->enum_types.count(b.extra)) {
+        return {decl->enum_types.at(b.extra), {}, {}, {}, 0};
     }
     if (b.kind == "ptr" && !b.extra.empty()) {
-        if (cdecl->enum_types.count(b.extra)) return {"ptr", cdecl->enum_types.at(b.extra), {}, {}, 0};
-        if (cdecl->fn_typedefs.count(b.extra)) return {"ptr", {}, {}, {}, 0};
-        if (cdecl->typedefs.count(b.extra)) {
-            const std::string &td = cdecl->typedefs.at(b.extra);
+        if (decl->enum_types.count(b.extra)) return {"ptr", decl->enum_types.at(b.extra), {}, {}, 0};
+        if (decl->fn_typedefs.count(b.extra)) return {"ptr", {}, {}, {}, 0};
+        if (decl->typedefs.count(b.extra)) {
+            const std::string &td = decl->typedefs.at(b.extra);
             if (td.find('*') != std::string::npos) {
                 return {"ptr", {}, {}, {}, 0};
             }
-            auto tr = resolve_c_type_depth(cdecl, td, tm, depth + 1);
-            if (tr.kind == "u8" && is_const_pointee(t, cdecl)) {
+            auto tr = resolve_c_type_depth(decl, td, tm, depth + 1);
+            if (tr.kind == "u8" && is_const_pointee(t, decl)) {
                 auto td_w = ident_words(td);
                 for (const auto &w : td_w) if (w == "char") return {"str", {}, {}, {}, 0};
             }
@@ -2107,16 +2114,16 @@ static ResolvedCType resolve_c_type_depth(const CDecl *cdecl, std::string_view r
 }
 }
 
-ResolvedCType resolve_c_type(const CDecl *cdecl, std::string_view raw_type, const TargetModel &tm) {
-    return resolve_c_type_depth(cdecl, raw_type, tm, 0);
+ResolvedCType resolve_c_type(const CDecl *decl, std::string_view raw_type, const TargetModel &tm) {
+    return resolve_c_type_depth(decl, raw_type, tm, 0);
 }
 
 bool parse_c_callback(std::string_view ctype,
-                      const CDecl *cdecl,
+                      const CDecl *decl,
                       std::string &ret_out,
                       std::vector<std::string> &params_out) {
     std::string s = trim_sv(strip_c_attrs(ctype));
-    if (cdecl) {
+    if (decl) {
         auto words = ident_words(s);
         std::string cleaned;
         for (const auto &w : words) {
@@ -2126,10 +2133,10 @@ bool parse_c_callback(std::string_view ctype,
         }
         if (s.find('*') == std::string::npos) {
             for (int hop = 0; hop < 16; ++hop) {
-                auto fit = cdecl->fn_typedefs.find(cleaned);
-                if (fit != cdecl->fn_typedefs.end()) { s = fit->second; break; }
-                auto tit = cdecl->typedefs.find(cleaned);
-                if (tit == cdecl->typedefs.end()) break;
+                auto fit = decl->fn_typedefs.find(cleaned);
+                if (fit != decl->fn_typedefs.end()) { s = fit->second; break; }
+                auto tit = decl->typedefs.find(cleaned);
+                if (tit == decl->typedefs.end()) break;
                 cleaned = trim_sv(tit->second);
                 s = cleaned;
             }
@@ -2182,7 +2189,7 @@ bool parse_brat_callback(std::string_view ann,
     return false;
 }
 
-static bool is_const_pointee_depth(std::string_view raw_ct, const CDecl *cdecl, int depth) {
+static bool is_const_pointee_depth(std::string_view raw_ct, const CDecl *decl, int depth) {
     if (depth >= 32) return false;
     std::string ct = trim_sv(strip_c_attrs(raw_ct));
     if (ct.find('*') != std::string::npos) {
@@ -2195,7 +2202,7 @@ static bool is_const_pointee_depth(std::string_view raw_ct, const CDecl *cdecl, 
             if (w == "const") return true;
         return false;
     }
-    if (cdecl) {
+    if (decl) {
         auto words = ident_words(ct);
         std::string cleaned;
         for (const auto &w : words) {
@@ -2203,14 +2210,14 @@ static bool is_const_pointee_depth(std::string_view raw_ct, const CDecl *cdecl, 
             if (!cleaned.empty()) cleaned.push_back(' ');
             cleaned += w;
         }
-        auto it = cdecl->typedefs.find(cleaned);
-        if (it != cdecl->typedefs.end()) return is_const_pointee_depth(it->second, cdecl, depth + 1);
+        auto it = decl->typedefs.find(cleaned);
+        if (it != decl->typedefs.end()) return is_const_pointee_depth(it->second, decl, depth + 1);
     }
     return false;
 }
 
-bool is_const_pointee(std::string_view raw_ct, const CDecl *cdecl) {
-    return is_const_pointee_depth(raw_ct, cdecl, 0);
+bool is_const_pointee(std::string_view raw_ct, const CDecl *decl) {
+    return is_const_pointee_depth(raw_ct, decl, 0);
 }
 
 std::optional<std::pair<std::string, int64_t>> parse_array_field_type(std::string_view t) {
@@ -2245,8 +2252,7 @@ std::optional<int64_t> brat_abi_width(std::string_view t, const TargetModel &tm)
 bool same_brat_width_type(std::string_view a, std::string_view b, const TargetModel &tm) {
     if (a == b) return true;
     std::string u_sz = (tm.ptr == 8) ? "u64" : "u32";
-    if ((a == "usize" && b == u_sz) || (b == "usize" && a == u_sz)) return true;
-    return false;
+    return (a == "usize" && b == u_sz) || (b == "usize" && a == u_sz);
 }
 
 bool pointee_ok(std::string_view elem,
@@ -2371,7 +2377,7 @@ std::map<std::string, RecordLayout> compute_brat_struct_layout(
     return out;
 }
 
-std::map<std::string, RecordLayout> compute_c_struct_layout(const CDecl &cdecl,
+std::map<std::string, RecordLayout> compute_c_struct_layout(const CDecl &decl,
                                                             const TargetModel &tm) {
     std::map<std::string, RecordLayout> out;
     std::set<std::string> visiting;
@@ -2379,14 +2385,14 @@ std::map<std::string, RecordLayout> compute_c_struct_layout(const CDecl &cdecl,
     auto measure = [&](auto &self, const std::string &name, int depth) -> std::optional<RecordLayout> {
         if (depth > 64) return std::nullopt;
         if (out.count(name)) return out[name];
-        if (!cdecl.structs.count(name) || visiting.count(name)) return std::nullopt;
-        if (cdecl.anon.count(name) || cdecl.bitfields.count(name)) return std::nullopt;
-        const auto &fields = cdecl.structs.at(name);
+        if (!decl.structs.count(name) || visiting.count(name)) return std::nullopt;
+        if (decl.anon.count(name) || decl.bitfields.count(name)) return std::nullopt;
+        const auto &fields = decl.structs.at(name);
         if (fields.empty()) return std::nullopt;
         visiting.insert(name);
-        bool is_pk = cdecl.packed.count(name) > 0;
-        bool is_un = cdecl.unions.count(name) > 0;
-        int pack_cap = cdecl.pack_align.count(name) ? cdecl.pack_align.at(name) : 0;
+        bool is_pk = decl.packed.count(name) > 0;
+        bool is_un = decl.unions.count(name) > 0;
+        int pack_cap = decl.pack_align.count(name) ? decl.pack_align.at(name) : 0;
 
         auto cap_al = [&](int64_t a) -> int64_t {
             if (is_pk) return 1;
@@ -2422,7 +2428,7 @@ std::map<std::string, RecordLayout> compute_c_struct_layout(const CDecl &cdecl,
         std::vector<std::tuple<std::string, int64_t, int64_t>> items;
         items.reserve(fields.size());
         for (const auto &[fnm, ctype] : fields) {
-            auto rc = resolve_c_type(&cdecl, ctype, tm);
+            auto rc = resolve_c_type(&decl, ctype, tm);
             std::optional<std::pair<int64_t, int64_t>> sa;
             if (ctype.find('[') != std::string::npos && ctype.back() == ']') {
                 int64_t mult = 1;
@@ -2434,7 +2440,7 @@ std::map<std::string, RecordLayout> compute_c_struct_layout(const CDecl &cdecl,
                     size_t lb = cur.rfind('[');
                     if (lb == std::string::npos) { ok_dims = false; break; }
                     std::string ds = trim_sv(std::string_view(cur).substr(lb + 1, cur.size() - lb - 2));
-                    auto dm = eval_pos_dim(ds, &cdecl);
+                    auto dm = eval_pos_dim(ds, &decl);
                     if (!dm || __builtin_mul_overflow(mult, *dm, &mult) || mult > (1LL << 36)) {
                         ok_dims = false;
                         break;
@@ -2442,7 +2448,7 @@ std::map<std::string, RecordLayout> compute_c_struct_layout(const CDecl &cdecl,
                     cur = trim_sv(std::string_view(cur).substr(0, lb));
                 }
                 if (ok_dims) {
-                    auto base_rc = resolve_c_type(&cdecl, cur, tm);
+                    auto base_rc = resolve_c_type(&decl, cur, tm);
                     auto bs = res_sa(base_rc, 0);
                     int64_t total_sz = 0;
                     if (bs && !__builtin_mul_overflow(bs->first, mult, &total_sz) && total_sz <= kMaxRecordBytes)
@@ -2461,11 +2467,11 @@ std::map<std::string, RecordLayout> compute_c_struct_layout(const CDecl &cdecl,
         return out[name];
     };
 
-    for (const auto &[nm, _] : cdecl.structs) measure(measure, nm, 0);
+    for (const auto &[nm, _] : decl.structs) measure(measure, nm, 0);
     return out;
 }
 
-std::set<std::string> platform_width_uses(const CDecl &cdecl) {
+std::set<std::string> platform_width_uses(const CDecl &decl) {
     static const std::set<std::string> kDriftWords = {
         "long", "size_t", "ssize_t", "ptrdiff_t", "intptr_t", "uintptr_t", "off_t", "time_t", "uLong", "uLongf"
     };
@@ -2477,18 +2483,18 @@ std::set<std::string> platform_width_uses(const CDecl &cdecl) {
         if (longs == 1) return true;
         for (const auto &w : ws) {
             if (w != "long" && kDriftWords.count(w)) return true;
-            auto it = cdecl.typedefs.find(w);
-            if (it != cdecl.typedefs.end() && self(it->second, self, depth + 1)) return true;
+            auto it = decl.typedefs.find(w);
+            if (it != decl.typedefs.end() && self(it->second, self, depth + 1)) return true;
         }
         return false;
     };
     std::set<std::string> res;
-    for (const auto &[fnm, fn] : cdecl.fns) {
+    for (const auto &[fnm, fn] : decl.fns) {
         if (has_drift(fn.ret, has_drift, 0)) res.insert("fn " + fnm);
         for (const auto &p : fn.params)
             if (has_drift(p, has_drift, 0)) res.insert("fn " + fnm);
     }
-    for (const auto &[snm, fields] : cdecl.structs) {
+    for (const auto &[snm, fields] : decl.structs) {
         for (const auto &[_, ft] : fields)
             if (has_drift(ft, has_drift, 0)) res.insert("struct " + snm);
     }

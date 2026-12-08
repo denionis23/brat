@@ -5,8 +5,10 @@
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <initializer_list>
 #include <map>
 #include <sstream>
+#include <string_view>
 
 #include "borrow.h"
 #include "check.h"
@@ -239,8 +241,27 @@ std::string fn_ret(const FnDecl &f) {
     return "none";
 }
 
+std::string join_parts(std::initializer_list<std::string_view> parts) {
+    size_t total = 0;
+    for (std::string_view part : parts) total += part.size();
+    std::string out;
+    out.reserve(total);
+    for (std::string_view part : parts) out.append(part);
+    return out;
+}
+
+std::vector<std::string> struct_field_specs(const Stmt &st) {
+    std::vector<std::string> fspecs;
+    fspecs.reserve(st.fields.size());
+    for (const auto &fld : st.fields) {
+        fspecs.push_back(join_parts({fld.name, ": ", fld.ann.value_or("none")}));
+    }
+    return fspecs;
+}
+
 std::vector<std::string> enum_variant_specs(const Stmt &en) {
     std::vector<std::string> vspecs;
+    vspecs.reserve(en.variants.size());
     for (const auto &v : en.variants) {
         std::string vs = v.name;
         if (!v.fields.empty()) {
@@ -320,10 +341,7 @@ ModuleInterface parse_interface(const fs::path &path) {
             }
             if (sbody.size() == 1 && inner(*sbody[0])->k == SK::Struct) {
                 const Stmt *st = inner(*sbody[0]);
-                std::vector<std::string> fspecs;
-                for (const auto &fld : st->fields)
-                    fspecs.push_back(fld.name + ": " + fld.ann.value_or("none"));
-                sigs["struct:" + st->a] = {std::move(fspecs), "@struct"};
+                sigs["struct:" + st->a] = {struct_field_specs(*st), "@struct"};
                 continue;
             }
             if (sbody.size() == 1 && inner(*sbody[0])->k == SK::Enum) {
@@ -345,8 +363,9 @@ ModuleInterface parse_interface(const fs::path &path) {
         if (ok) {
             const FnDecl &f = inner(*body[0])->fns[0];
             std::vector<std::string> anns;
+            anns.reserve(f.params.size());
             for (const Param &p : f.params) anns.push_back(param_ann(p));
-            sigs[f.name.value_or("")] = {anns, fn_ret(f)};
+            sigs[f.name.value_or("")] = {std::move(anns), fn_ret(f)};
         } else {
             throw ModuleError(path.string() + ":" + std::to_string(number) +
                               ": bad interface line: expected `fn name(params) -> type`");
@@ -517,9 +536,9 @@ struct Loader {
                     if (!tried.empty()) tried += "`, `";
                     tried += cand;
                 }
-                throw ModuleError("no module " + name + " (tried `" + tried + "` from " + where +
-                                  "; imports are relative to the importing file, so a module "
-                                  "next to it is imported by its short name)");
+                throw ModuleError(join_parts(
+                    {"no module ", name, " (tried `", tried, "` from ", where,
+                     "; imports are relative to the importing file, so a module next to it is imported by its short name)"}));
             }
             size_t child = visit(target, false, name);
             set.files[idx].imports.emplace_back(name, child);
@@ -1020,49 +1039,53 @@ struct Mangler {
             const bool is_enum = want.second == "@enum" && name.starts_with("enum:");
             const std::string disp = is_struct ? name.substr(7) : (is_enum ? name.substr(5) : name);
             if (!got) {
-                throw ModuleError("The implementation of module `" + where +
-                                  "` does not match its interface: `" + disp +
-                                  "` is declared in the interface but not defined");
+                throw ModuleError(join_parts(
+                    {"The implementation of module `", where, "` does not match its interface: `",
+                     disp, "` is declared in the interface but not defined"}));
             }
             const std::vector<std::string> &params = got->first;
             const std::vector<std::string> &want_params = want.first;
             if (is_struct) {
                 if (params != want_params) {
-                    throw ModuleError("The implementation of module `" + where +
-                                      "` does not match its interface: struct `" + disp +
-                                      "` fields differ from the interface");
+                    throw ModuleError(join_parts(
+                        {"The implementation of module `", where,
+                         "` does not match its interface: struct `", disp,
+                         "` fields differ from the interface"}));
                 }
                 continue;
             }
             if (is_enum) {
                 if (params != want_params) {
-                    throw ModuleError("The implementation of module `" + where +
-                                      "` does not match its interface: enum `" + disp +
-                                      "` variants differ from the interface");
+                    throw ModuleError(join_parts(
+                        {"The implementation of module `", where,
+                         "` does not match its interface: enum `", disp,
+                         "` variants differ from the interface"}));
                 }
                 continue;
             }
             if (params.size() != want_params.size()) {
-                throw ModuleError(
-                    "The implementation of module `" + where +
-                    "` does not match its interface: `" + name + "` takes " +
-                    std::to_string(params.size()) + " parameter(s) in the implementation, " +
-                    std::to_string(want_params.size()) + " in the interface");
+                const std::string got_count = std::to_string(params.size());
+                const std::string want_count = std::to_string(want_params.size());
+                throw ModuleError(join_parts(
+                    {"The implementation of module `", where, "` does not match its interface: `",
+                     name, "` takes ", got_count, " parameter(s) in the implementation, ",
+                     want_count, " in the interface"}));
             }
             for (size_t i = 0; i < params.size(); i++) {
                 if (params[i] != want_params[i]) {
-                    throw ModuleError("The implementation of module `" + where +
-                                      "` does not match its interface: `" + name + "` parameter " +
-                                      std::to_string(i + 1) + " is `" + want_params[i] +
-                                      "` in the interface, `" + params[i] +
-                                      "` in the implementation");
+                    const std::string index = std::to_string(i + 1);
+                    throw ModuleError(join_parts(
+                        {"The implementation of module `", where,
+                         "` does not match its interface: `", name, "` parameter ", index, " is `",
+                         want_params[i], "` in the interface, `", params[i],
+                         "` in the implementation"}));
                 }
             }
             if (got->second != want.second) {
-                throw ModuleError("The implementation of module `" + where +
-                                  "` does not match its interface: `" + name + "` returns `" +
-                                  want.second + "` in the interface, `" + got->second +
-                                  "` in the implementation");
+                throw ModuleError(join_parts(
+                    {"The implementation of module `", where, "` does not match its interface: `",
+                     name, "` returns `", want.second, "` in the interface, `", got->second,
+                     "` in the implementation"}));
             }
         }
     }
@@ -1087,17 +1110,18 @@ struct Mangler {
                 }
             }
             if (targets.empty()) {
-                throw ModuleError("`pub use " + target_name + "`: module `" + qualifier +
-                                  "` is not imported");
+                throw ModuleError(join_parts(
+                    {"`pub use ", target_name, "`: module `", qualifier, "` is not imported"}));
             }
             if (targets.size() > 1) {
-                throw ModuleError("`pub use " + target_name + "`: module `" + qualifier +
-                                  "` is ambiguous");
+                throw ModuleError(join_parts(
+                    {"`pub use ", target_name, "`: module `", qualifier, "` is ambiguous"}));
             }
             size_t target = targets[0];
             auto it = set.files[target].functions.find(fn);
             if (it == set.files[target].functions.end()) {
-                throw ModuleError("module `" + qualifier + "` has no function `" + fn + "`");
+                throw ModuleError(join_parts(
+                    {"module `", qualifier, "` has no function `", fn, "`"}));
             }
             if (target != cur && !set.files[target].pub.count(fn)) {
                 throw ModuleError("function `" + fn + "` is private in module `" +
@@ -1142,6 +1166,7 @@ struct Mangler {
                 const Stmt *node = inner(*sp);
                 if (node->k == SK::Extern) {
                     std::vector<std::optional<std::string>> params;
+                    params.reserve(node->ext.params.size());
                     for (const Param &p : node->ext.params) params.push_back(p.ann);
                     set.files[i].callback_params[node->ext.name] = params;
                     callback_params[node->ext.name] = std::move(params);
@@ -1153,11 +1178,8 @@ struct Mangler {
                 }
                 if (node->k == SK::Struct) {
                     declare_type("struct", *sp, i);
-                    std::vector<std::string> fspecs;
-                    for (const auto &fld : node->fields)
-                        fspecs.push_back(fld.name + ": " + fld.ann.value_or("none"));
                     arity.emplace_back("struct:" + node->a,
-                                       std::make_pair(std::move(fspecs), std::string("@struct")));
+                                       std::make_pair(struct_field_specs(*node), std::string("@struct")));
                     continue;
                 }
                 if (node->k == SK::Enum) {
@@ -1184,13 +1206,15 @@ struct Mangler {
                 claim("fn", full, i, original);
                 set.files[i].functions[original] = full;
                 std::vector<std::optional<std::string>> params;
+                params.reserve(fn.params.size());
                 for (const Param &p : fn.params) params.push_back(p.ann);
                 set.files[i].callback_params[original] = params;
                 set.files[i].callback_params[full] = params;
                 callback_params[full] = std::move(params);
                 std::vector<std::string> anns;
+                anns.reserve(fn.params.size());
                 for (const Param &p : fn.params) anns.push_back(param_ann(p));
-                arity.emplace_back(original, std::make_pair(anns, fn_ret(fn)));
+                arity.emplace_back(original, std::make_pair(std::move(anns), fn_ret(fn)));
                 bool exported = set.files[i].iface ? set.files[i].iface->count(original) > 0
                                                    : sp->k == SK::Pub;
                 if (exported) {

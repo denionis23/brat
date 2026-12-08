@@ -58,6 +58,14 @@
 #include "pkg_io.h"
 #include "version.h"
 
+template <typename... Parts>
+static std::string str_cat(const Parts &...parts) {
+    std::string out;
+    out.reserve((std::string_view(parts).size() + ... + size_t{0}));
+    (out.append(std::string_view(parts)), ...);
+    return out;
+}
+
 bool read_file(const std::string &path, std::string &out) {
     std::ifstream in(path, std::ios::binary);
     if (!in) return false;
@@ -265,7 +273,7 @@ static void spell_source_names(const std::vector<SourceFile> &files, size_t self
             }
         }
         for (const auto &[original, mangled] : f.functions) {
-            if (mangled == *f.ns + "__" + original) respell(mangled, mod + "." + original);
+            if (mangled == str_cat(*f.ns, "__", original)) respell(mangled, str_cat(mod, ".", original));
         }
     }
 }
@@ -570,8 +578,7 @@ static bool expr_has_plugin_call(const Expr *e) {
     if (e->k == EK::Call && is_plugin_call(e->a)) return true;
     for (const auto &k : e->kids)
         if (expr_has_plugin_call(k.get())) return true;
-    if (e->fn && stmts_have_plugin_call(e->fn->body)) return true;
-    return false;
+    return e->fn && stmts_have_plugin_call(e->fn->body);
 }
 
 static bool stmts_have_plugin_call(const std::vector<StmtP> &body) {
@@ -1218,7 +1225,7 @@ static bool collect_vendored_c_objects(const std::vector<SourceFile> &files,
             }
             std::string cbytes;
             if (!read_file(cpath.string(), cbytes)) {
-                out_err = "missing c_source " + pkg_name + "/" + cs;
+                out_err = str_cat("missing c_source ", pkg_name, "/", cs);
                 return false;
             }
             BuildStage stage(obj_cache / "object");
@@ -1239,23 +1246,24 @@ static bool collect_vendored_c_objects(const std::vector<SourceFile> &files,
             const int cc_timeout_ms = main_cc_timeout_ms();
             bool timed_out = false;
             if (run_process(preprocess, cc_timeout_ms, &timed_out) != 0) {
-                out_err = "failed preprocessing " + pkg_name + "/" + cs +
-                          (timed_out ? " (compiler timed out)" : "");
+                out_err = str_cat("failed preprocessing ", pkg_name, "/", cs,
+                                  timed_out ? " (compiler timed out)" : "");
                 return false;
             }
             std::string preprocessed;
             if (!read_file(snapshot.string(), preprocessed)) {
-                out_err = "cannot read preprocessed source for " + pkg_name + "/" + cs;
+                out_err = str_cat("cannot read preprocessed source for ", pkg_name, "/", cs);
                 return false;
             }
+            const char *disable_cache = std::getenv("BRAT_NATIVE_CACHE_DISABLE");
+            const bool cache_disabled = disable_cache && std::strcmp(disable_cache, "1") == 0;
             const bool reusable = !compiler_context.empty() &&
                                   preprocessed.find(".incbin") == std::string::npos &&
-                                  !(std::getenv("BRAT_NATIVE_CACHE_DISABLE") &&
-                                    std::strcmp(std::getenv("BRAT_NATIVE_CACHE_DISABLE"), "1") == 0);
-            const std::string key = sha256_hex(
-                "c-object-v2|" + preprocessed + "|" + compiler_context + "|" +
-                (zig ? "zig|" : "") + target + "|" + (shared ? "pic" : "nopic") +
-                (reusable ? "" : stage.path.string())).substr(0, 32);
+                                  !cache_disabled;
+            const std::string key = sha256_hex(str_cat(
+                "c-object-v2|", preprocessed, "|", compiler_context, "|",
+                zig ? "zig|" : "", target, "|", shared ? "pic" : "nopic",
+                reusable ? std::string() : stage.path.string())).substr(0, 32);
             const auto obj_path = obj_cache / (key + ".o");
             if (!reusable || !std::filesystem::is_regular_file(obj_path, ec)) {
                 const auto temporary = stage.path / "object.o";
@@ -1265,15 +1273,15 @@ static bool collect_vendored_c_objects(const std::vector<SourceFile> &files,
                 const auto &input = preprocessed.find(".incbin") == std::string::npos ? snapshot : cpath;
                 command.insert(command.end(), {"-c", input.string(), "-o", temporary.string()});
                 if (run_process(command, cc_timeout_ms, &timed_out) != 0) {
-                    out_err = "failed compiling " + pkg_name + "/" + cs +
-                              (timed_out ? " (compiler timed out)" : "");
+                    out_err = str_cat("failed compiling ", pkg_name, "/", cs,
+                                      timed_out ? " (compiler timed out)" : "");
                     return false;
                 }
                 std::filesystem::rename(temporary, obj_path, ec);
                 if (ec) {
                     std::error_code existing_error;
                     if (!reusable || !std::filesystem::is_regular_file(obj_path, existing_error)) {
-                        out_err = "failed staging object for " + pkg_name + "/" + cs + ": " + ec.message();
+                        out_err = str_cat("failed staging object for ", pkg_name, "/", cs, ": ", ec.message());
                         return false;
                     }
                 }
@@ -1284,7 +1292,10 @@ static bool collect_vendored_c_objects(const std::vector<SourceFile> &files,
                 out_err = hash_error;
                 return false;
             }
-            out_digest += key + ":" + object_hash + ",";
+            out_digest.append(key);
+            out_digest.push_back(':');
+            out_digest.append(object_hash);
+            out_digest.push_back(',');
             out_objs.push_back(obj_path.string());
         }
     }
@@ -1549,7 +1560,7 @@ static int build_one(const char *arg0, const std::string &file,
         return 1;
     }
     const bool zig_any = std::filesystem::path(cc_parts[0]).filename().string().starts_with("zig");
-    const bool zig = zig_any && !(cc_parts.size() >= 2 && cc_parts[1] == "cc");
+    const bool zig = zig_any && (cc_parts.size() < 2 || cc_parts[1] != "cc");
     if (target.size() && !zig_any) {
         std::fprintf(stderr, "brat build: --target needs zig cc\n");
         return 1;
@@ -1732,7 +1743,7 @@ static int run_one(const char *arg0, const std::string &file, int opt,
         return 1;
     }
     const bool run_zig = std::filesystem::path(cc_parts[0]).filename().string().starts_with("zig") &&
-                         !(cc_parts.size() >= 2 && cc_parts[1] == "cc");
+                         (cc_parts.size() < 2 || cc_parts[1] != "cc");
     std::vector<std::string> vendored_objs;
     std::string vendored_digest, vendored_err;
     if (!collect_vendored_c_objects(set.files, compiler, run_zig, "", false,
@@ -2179,11 +2190,13 @@ int brat_cli_main(int argc, char **argv) {
             std::fprintf(stderr, "brat run: needs one source file\n");
             return 2;
         }
-        if (opt < 2 && !(tev && tev[0] == '0')) trace_lines = true;
+        if (opt < 2 && (!tev || tev[0] != '0')) trace_lines = true;
         std::vector<std::string> keep;
+        keep.reserve(program_args.size() + 1);
         keep.push_back(file);
         for (const auto &a : program_args) keep.push_back(a);
         std::vector<char *> pass;
+        pass.reserve(keep.size() + 1);
         for (auto &k : keep) pass.push_back(const_cast<char *>(k.c_str()));
         pass.push_back(nullptr);
         try {
@@ -2377,7 +2390,7 @@ int brat_cli_main(int argc, char **argv) {
                                               flags.trace_lines, flags.debug_lines, root_path,
                                               &set.stmt_files, &set.fn_files);
                     if (flags.no_check)
-                        text = "/* BRAT: UNVERIFIED -- ownership not checked */\n" + text;
+                        text.insert(0, "/* BRAT: UNVERIFIED -- ownership not checked */\n");
                     std::fwrite(text.data(), 1, text.size(), stdout);
                     if (flags.why)
                         for (const auto &p : proofs) std::fprintf(stderr, "%s", p.text.c_str());

@@ -348,7 +348,23 @@ bool block_defers(const StmtList &body) {
     return false;
 }
 
-enum class Own { Copy, Borrow, Owned };
+enum class Own : uint8_t { Copy, Borrow, Owned };
+
+static bool env_not_zero(const char *name) {
+    const char *v = std::getenv(name);
+    return v == nullptr || std::strcmp(v, "0") != 0;
+}
+
+static bool is_plain_ident(std::string_view s) {
+    if (s.empty()) return false;
+    const unsigned char first = static_cast<unsigned char>(s[0]);
+    if (!std::isalpha(first) && first != '_') return false;
+    for (size_t i = 1; i < s.size(); ++i) {
+        const unsigned char c = static_cast<unsigned char>(s[i]);
+        if (!std::isalnum(c) && c != '_') return false;
+    }
+    return true;
+}
 
 struct Sym {
     std::string cn;
@@ -459,117 +475,150 @@ bool must_return(const StmtList &body) {
 }
 
 struct Emitter {
-    int tmp = 0;
-    std::map<std::string, FnEntry> fns;
+    struct OutBind { std::string name, cn, scratch, elem; };
+
+    std::vector<std::string> *no_c_symbol = nullptr;
+    size_t err_scope_depth = 0;
+    size_t err_iter_depth = 0;
+    size_t frame_arr_n = 0;
+    const std::map<const Stmt *, std::string> *stmt_files = nullptr;
+    const std::map<std::string, std::string> *fn_files = nullptr;
+    size_t last_dbg_next_idx = 0;
+    std::vector<ir::Proof> *proofs = nullptr;
+    size_t trace_locs_idx = 0;
+    uint64_t heap_prog_at = 0;
+    uint64_t decl_epoch = 0;
+    std::shared_ptr<const std::set<std::string>> heap_prog;
+    std::shared_ptr<const std::set<std::string>> heap_local;
     std::vector<OrderItem> order;
+    std::vector<Ext> externs;
+    std::vector<std::string> struct_order;
+    std::vector<Closure> clos;
+    std::vector<Late> late;
+    StmtList top_exe;
+    std::vector<std::string> out;
+    std::vector<std::string> dfb;
+    std::vector<std::vector<std::string>> dfb_vars;
+    std::vector<std::string> scopes;
+    std::vector<std::string> iter_cleanups;
+    std::vector<std::pair<size_t, size_t>> loop_exit_depths;
+    std::vector<std::pair<std::string, std::vector<std::string>>> shape_defs;
+    std::vector<std::string> call_cleanup;
+    std::vector<Cb> cb_wrappers;
+    std::vector<std::pair<std::string, int>> trace_locs;
+    std::vector<std::string> heap_local_syms;
+    std::vector<OutBind> out_binds;
+    std::string fin = "__fin_top";
+    std::string target_triple;
+    std::string root_src_file;
+    std::string cur_src_file;
+    std::string last_dbg_file;
+    std::string fkind = "int64_t";
+    std::string fself_rec;
+    std::string ftrace_cur;
+    std::string base;
+    std::optional<std::string> err_goto;
+    std::map<std::string, FnEntry> fns;
     std::map<std::pair<std::string, std::string>, int> mtab;
     std::map<std::string, std::string> vtab;
     std::map<std::string, std::string> vdisp;
     std::map<std::string, std::vector<std::string>> traits;
-    std::vector<Ext> externs;
     std::map<std::string, size_t> ext_ix;
     std::set<std::string> errno_externs;
     std::map<std::string, const std::vector<StructField> *> structs;
     std::map<std::string, const std::vector<StructField> *> native_structs;
     std::set<std::string> packed;
     std::set<std::string> unions;
-    std::vector<std::string> struct_order;
     std::set<std::string> enums;
     std::set<std::string> exported;
-    std::vector<std::string> *no_c_symbol = nullptr;
-    bool fn_defers = false;
     std::map<std::string, std::optional<std::string>> fn_ret;
     std::map<std::string, int> codes;
     std::set<std::string> user_meths;
-    std::vector<Closure> clos;
-    std::vector<Late> late;
-    StmtList top_exe;
     std::set<std::string> global_lets;
-    std::vector<std::string> out;
     std::map<std::string, Sym> sym;
-    std::optional<std::pair<std::string, std::set<std::string>>> cap;
     std::map<std::string, int64_t> cap_slots;
-    std::vector<std::string> dfb;
-    std::vector<std::vector<std::string>> dfb_vars;
     std::set<std::string> dfb_locals;
-    int try_n = 0;
     std::set<std::string> alias_ret;
     std::set<std::string> cur_params;
-    char cur_ret_early = 0;
-    std::vector<std::string> scopes;
-    std::vector<std::string> iter_cleanups;
-    std::vector<std::pair<size_t, size_t>> loop_exit_depths;
-    std::string fin = "__fin_top";
-    std::optional<std::string> err_goto;
-    size_t err_scope_depth = 0;
-    size_t err_iter_depth = 0;
     std::map<std::string, FnEntry> fast;
-    std::map<std::string, std::string> fastc, fastkinds;
+    std::map<std::string, std::string> fastc;
+    std::map<std::string, std::string> fastkinds;
     std::set<std::string> rec_fast;
     std::set<std::string> fails;
-    bool frec = false;
-    size_t frame_arr_n = 0;
     std::map<std::string, int> frame_idx;
-    int opt = 0;
-    std::string target_triple;
-    bool trace_lines = false;
-    bool debug_lines = false;
-    std::string root_src_file;
-    std::string cur_src_file;
-    const std::map<const Stmt *, std::string> *stmt_files = nullptr;
-    const std::map<std::string, std::string> *fn_files = nullptr;
-    std::string last_dbg_file;
-    int last_dbg_line = -1;
-    size_t last_dbg_next_idx = 0;
-    bool opt_done = false;
     std::set<const Expr *> unchecked;
     std::set<const Expr *> nonzero_div;
     std::set<const Expr *> unchecked_idx;
     std::set<const Stmt *> unchecked_setidx;
-    std::vector<ir::Proof> *proofs = nullptr;
     std::map<std::string, std::set<std::string>> fastvec;
     std::map<std::string, std::set<std::string>> fastbool;
     std::map<std::string, std::set<std::string>> fastint;
-    std::string fkind = "int64_t";
     std::map<std::string, std::string> fsym;
-    bool need_idiv = false, need_imod = false, need_idiv_nz = false, need_imod_nz = false;
-    bool need_fdiv = false, need_fmod = false;
-    bool need_viat = false, need_viat_nb = false, need_vset = false;
-    bool need_vfat = false, need_vset_f = false;
     std::set<std::string> fvecvars;
     std::set<std::string> fboolvars;
     std::set<std::string> fboollocals;
     std::set<std::string> fintvars;
-    std::string fself_rec;
-    std::string ftrace_cur;
-    int ic_n = 0, fic_n = 0, mic_slot = -1;
     std::map<std::pair<std::string, std::vector<std::string>>, int> shapes;
-    std::vector<std::pair<std::string, std::vector<std::string>>> shape_defs;
     std::set<std::string> ub_ints;
     std::set<std::string> ub_floats;
-    int nesting = 0;
-    int nested_seq = 0;
     std::map<std::string, std::string> fn_alias;
     std::map<std::string, std::map<std::string, std::string>> fn_scope;
     std::set<std::string> assigned;
-    std::set<std::string> reclaim, relet;
-    bool move_rt = std::getenv("BRAT_MOVE_RT") == nullptr ||
-                   std::strcmp(std::getenv("BRAT_MOVE_RT"), "0") != 0;
-    std::set<std::string> moved, captured, shared, dropped, alias_temps, catch_cns;
-    std::vector<std::string> call_cleanup;
+    std::set<std::string> reclaim;
+    std::set<std::string> relet;
+    std::set<std::string> moved;
+    std::set<std::string> captured;
+    std::set<std::string> shared;
+    std::set<std::string> dropped;
+    std::set<std::string> alias_temps;
+    std::set<std::string> catch_cns;
     std::set<std::string> scalar_vars;
     std::map<std::string, std::string> var_structs;
+    std::map<const Stmt *, std::string> local_stmt_files;
+    std::map<std::pair<std::string, int>, size_t> trace_loc_ix;
+    std::optional<std::set<std::string>> heap_local_cap;
     std::deque<FnDecl> sra_fns;
     std::deque<StmtP> shadow_top_stmts;
-    std::map<const Stmt *, std::string> local_stmt_files;
-    bool shadows_done = false;
-    bool sra_done = false;
-    int sra_seq = 0;
-    int clos_done = 0, clos_declared = 0, late_done = 0, late_declared = 0;
-    std::string base;
     std::deque<Stmt> synth;
     std::deque<ExprP> owned;
-    std::vector<Cb> cb_wrappers;
+    std::optional<std::pair<std::string, std::set<std::string>>> cap;
+    int tmp = 0;
+    int try_n = 0;
+    int opt = 0;
+    int last_dbg_line = -1;
+    int ic_n = 0;
+    int fic_n = 0;
+    int mic_slot = -1;
+    int nesting = 0;
+    int nested_seq = 0;
+    int sra_seq = 0;
+    int clos_done = 0;
+    int clos_declared = 0;
+    int late_done = 0;
+    int late_declared = 0;
+    unsigned crt_mask = 0xFFFFu;
+    bool fn_defers = false;
+    char cur_ret_early = 0;
+    bool frec = false;
+    bool trace_lines = false;
+    bool debug_lines = false;
+    bool opt_done = false;
+    bool need_idiv = false;
+    bool need_imod = false;
+    bool need_idiv_nz = false;
+    bool need_imod_nz = false;
+    bool need_fdiv = false;
+    bool need_fmod = false;
+    bool need_viat = false;
+    bool need_viat_nb = false;
+    bool need_vset = false;
+    bool need_vfat = false;
+    bool need_vset_f = false;
+    bool move_rt = env_not_zero("BRAT_MOVE_RT");
+    bool shadows_done = false;
+    bool sra_done = false;
+    bool in_out_arg = false;
+    bool top_fail_used = false;
 
     std::string new_tmp(const char *p = "t") { tmp++; return cat("_", p, tmp); }
     void ln(const std::string &ind, const std::string &s) { out.push_back(ind + s); }
@@ -614,9 +663,6 @@ struct Emitter {
         if (!debug_lines || s.line <= 0) return;
         emit_dbg_loc(s.line, lookup_stmt_file(&s));
     }
-    std::vector<std::pair<std::string, int>> trace_locs;
-    std::map<std::pair<std::string, int>, size_t> trace_loc_ix;
-    size_t trace_locs_idx = 0;
     std::string trace_stmt(const Stmt &s) {
         const auto key = std::make_pair(lookup_stmt_file(&s), s.line);
         auto it = trace_loc_ix.find(key);
@@ -780,11 +826,6 @@ struct Emitter {
     HeapNames heap_returns();
     std::set<std::string> heap_returns_prog();
     uint64_t heap_prog_stamp() const;
-    std::shared_ptr<const std::set<std::string>> heap_prog, heap_local;
-    uint64_t heap_prog_at = 0;
-    uint64_t decl_epoch = 0;
-    std::vector<std::string> heap_local_syms;
-    std::optional<std::set<std::string>> heap_local_cap;
     V call_result(std::vector<std::string> pre, const std::string &vec, const std::string &call);
     V direct_call_result(const ExprList &args,
                          const std::function<std::string(const std::vector<std::string> &)> &call);
@@ -822,9 +863,6 @@ struct Emitter {
     std::string var_def(const std::string &name, Own own, const std::string &ptr = "",
                         const std::string &elem = "");
     std::string slice_elem(const Expr &e);
-    struct OutBind { std::string name, cn, scratch, elem; };
-    std::vector<OutBind> out_binds;
-    bool in_out_arg = false;
     std::pair<std::vector<std::string>, std::string> out_addr(const Expr &e, const std::string *ann);
     std::vector<std::string> out_flush();
     std::string ptr_elem(const Expr &base);
@@ -873,7 +911,6 @@ struct Emitter {
     void run_pipeline();
     void emit_late();
     void emit_main_open();
-    bool top_fail_used = false;
     std::string top_fail();
     void emit_main_close();
     std::string emit_program();
@@ -884,7 +921,6 @@ struct Emitter {
     void emit_closure_protos();
     void emit_closures_queue();
     void emit_prelude_headers();
-    unsigned crt_mask = 0xFFFFu;
 };
 
 static bool may_raise(const Expr &e, bool typed = false);
@@ -1113,7 +1149,7 @@ bool Emitter::int_body(const StmtList &body, const std::map<std::string, FnEntry
             break;
         case SK::SetIdx:
             if (kind != "i64v" && kind != "i64v_dyn" && kind != "f64v") return false;
-            if (!(s.e1->k == EK::Var && vecvars.count(s.e1->a))) return false;
+            if (s.e1->k != EK::Var || !vecvars.count(s.e1->a)) return false;
             if (!intish(*s.e2, kind, intvars) ||
                 !int_expr(*s.e2, cand, kind, intvars, vecvars))
                 return false;
@@ -1157,7 +1193,7 @@ bool Emitter::int_body(const StmtList &body, const std::map<std::string, FnEntry
         }
         case SK::ForIter: {
             if (kind != "i64v" && kind != "i64v_dyn" && kind != "f64v") return false;
-            if (!(s.e1->k == EK::Var && vecvars.count(s.e1->a))) return false;
+            if (s.e1->k != EK::Var || !vecvars.count(s.e1->a)) return false;
             std::set<std::string> sub = intvars;
             if (kind != "f64v") sub.insert(s.a);
             else sub.erase(s.a);
@@ -1263,7 +1299,7 @@ bool Emitter::pure_int_returns(const StmtList &body, const std::map<std::string,
             } else if (s.k == SK::While || s.k == SK::ForRange) {
                 if (scan_binds(view(s.body))) dropped = true;
             } else if (s.k == SK::ForIter) {
-                if (!(s.e1->k == EK::Var && vecvars.count(s.e1->a)) && pure.erase(s.a) > 0)
+                if ((s.e1->k != EK::Var || !vecvars.count(s.e1->a)) && pure.erase(s.a) > 0)
                     dropped = true;
                 if (scan_binds(view(s.body))) dropped = true;
             }
@@ -1429,7 +1465,7 @@ void Emitter::compute_fast() {
                     fdyn_ok = false;
                 }
             }
-            if (p.def && !(p.def->k == EK::Num && !p.def->is_float)) dyn_ok = false;
+            if (p.def && (p.def->k != EK::Num || p.def->is_float)) dyn_ok = false;
             if (p.def && p.def->k != EK::Num) fdyn_ok = false;
         }
         std::set<std::string> body_names, own_names;
@@ -1770,6 +1806,7 @@ std::string Emitter::fast_idx_c(const Expr &e, const std::string &idx) {
 
 std::vector<const Expr *> Emitter::fast_args(const Expr &e) {
     std::vector<const Expr *> av;
+    av.reserve(e.kids.size());
     for (const auto &k : e.kids) av.push_back(k.get());
     auto it = fast.find(e.a);
     if (it != fast.end() && it->second.decl) av = pad_defaults(it->second.decl->params, av, e.a);
@@ -2209,6 +2246,7 @@ void Emitter::emit_fast_fn(const std::string &name) {
     fboolvars = fastbool.count(name) ? fastbool[name] : std::set<std::string>();
     fintvars = fastint.count(name) ? fastint[name] : std::set<std::string>();
     std::vector<std::string> names;
+    names.reserve(decl.params.size());
     for (const auto &p : decl.params) names.push_back(p.name);
     fsym.clear();
     std::string args, call_args;
@@ -2307,9 +2345,11 @@ void Emitter::emit_fast_fn(const std::string &name) {
         ln("  ", cat(vct, " BRAT_UNUSED ", cname(n), ";"));
     }
     for (size_t bi = body_start; bi < decl.body.size(); bi++) fst(*decl.body[bi], "  ");
-    if (frec && fself_rec.empty()) ln("  ", "bdepth_pop();");
-    if (trace_lines && fself_rec.empty()) ln("  ", "btrace_at(__tr);");
-    ln("  ", cat("return ", fkind == "f64" ? "0.0" : "0", ";"));
+    if (!must_return(view(decl.body))) {
+        if (frec && fself_rec.empty()) ln("  ", "bdepth_pop();");
+        if (trace_lines && fself_rec.empty()) ln("  ", "btrace_at(__tr);");
+        ln("  ", cat("return ", fkind == "f64" ? "0.0" : "0", ";"));
+    }
     ln("", "}");
     if (!fself_rec.empty()) {
         std::string rcall = call_args.empty() ? "bdepth_rem()" : cat(call_args, ", bdepth_rem()");
@@ -2481,8 +2521,9 @@ void Emitter::collect_top(const Stmt &s) {
     case SK::Trait:
         if (!traits.count(s.a)) {
             std::vector<std::string> names;
+            names.reserve(s.sigs.size());
             for (const auto &g : s.sigs) names.push_back(g.name);
-            traits[s.a] = names;
+            traits[s.a] = std::move(names);
         }
         return;
     default:
@@ -3079,7 +3120,7 @@ V Emitter::ex_bin(const Expr &e) {
     std::vector<std::string> pre = a.pre;
     std::vector<std::string> drops;
     auto hold = [&](const Expr &node, std::string &val) {
-        if (!dec_able(node, heap_returns()) && !(node.k == EK::Call && may_raise(node))) return;
+        if (!dec_able(node, heap_returns()) && (node.k != EK::Call || !may_raise(node))) return;
         switch (node.k) {
         case EK::Num: case EK::Bool: case EK::None: case EK::Str: case EK::RStr:
         case EK::Var: case EK::VecLit: case EK::MapLit: case EK::StructLit: case EK::Move:
@@ -3360,8 +3401,8 @@ V Emitter::ex_slice(const std::string &name, const ExprList &args) {
     if (name == "slice_of_ptr") {
         need_arity(args, 3, name);
         const Expr &kind = *args[2];
-        if (!(kind.k == EK::Str && (kind.a == "i64" || kind.a == "i32" || kind.a == "f64" ||
-                                    kind.a == "f32" || kind.a == "u8")))
+        if (kind.k != EK::Str || (kind.a != "i64" && kind.a != "i32" && kind.a != "f64" &&
+                                  kind.a != "f32" && kind.a != "u8"))
             throw EmitError("slice_of_ptr: kind must be the literal \"i64\", \"i32\", "
                             "\"f64\", \"f32\" or \"u8\"");
         V b = ex(*args[0]);
@@ -3814,32 +3855,31 @@ std::set<std::string> Emitter::heap_returns_prog() {
     }
     for (const auto &[name, entry] : fns)
         if (entry.ctor) out_.insert(name);
+    auto base = std::make_shared<std::set<std::string>>(std::move(out_));
     for (;;) {
-        std::set<std::string> grown = out_;
+        const size_t before = base->size();
         for (const auto &[name, entry] : fns) {
-            if (!entry.decl || entry.ctor) continue;
+            if (!entry.decl || entry.ctor || base->count(name)) continue;
             size_t sep = name.find_last_of(":.");
             std::string short_name = sep == std::string::npos ? name : name.substr(sep + 1);
             short_name.resize(std::min(short_name.size(), short_name.find('@')));
-            auto names = std::make_shared<std::set<std::string>>(grown);
-            std::set<std::string> &with_self = *names;
-            with_self.insert(short_name);
-            with_self.insert(name);
+            auto local = std::make_shared<std::set<std::string>>();
+            local->insert(short_name);
+            local->insert(name);
             Names bound(global_lets.begin(), global_lets.end());
             collect_vars(view(entry.decl->body), bound);
             for (const auto &p : entry.decl->params) bound.insert(p.name);
             for (const auto &b : bound) {
-                with_self.insert(b);
-                with_self.insert(LOCAL_BINDING_PREFIX + b);
+                local->insert(b);
+                local->insert(LOCAL_BINDING_PREFIX + b);
             }
-            if (!body_returns_owned(view(entry.decl->body), HeapNames{names, nullptr})) continue;
-            grown.insert(short_name);
-            grown.insert(name);
+            if (!body_returns_owned(view(entry.decl->body), HeapNames{base, local})) continue;
+            base->insert(short_name);
+            base->insert(name);
         }
-        if (grown.size() == out_.size()) break;
-        out_ = grown;
+        if (base->size() == before) break;
     }
-    return out_;
+    return *base;
 }
 
 uint64_t Emitter::heap_prog_stamp() const {
@@ -3896,7 +3936,8 @@ V Emitter::read_only(const Expr &arg, const std::string &fn) {
 
 V Emitter::read_only_call(const Expr &arg, const std::function<std::string(const std::string &)> &mk) {
     V a = ex(arg);
-    if (!dec_able(arg, heap_returns())) return {a.pre, mk(a.val)};
+    if (!dec_able(arg, heap_returns()) || is_imm_expr(arg) || arg.k == EK::None)
+        return {a.pre, mk(a.val)};
     std::string t = new_tmp("a");
     a.pre.push_back("Val " + t + " = (" + a.val + ");");
     a.pre.push_back("Val " + t + "_r = " + mk(t) + ";");
@@ -3907,7 +3948,7 @@ V Emitter::read_only_call(const Expr &arg, const std::function<std::string(const
 V Emitter::part_of_temp(const V &a, const Expr &src, const std::string &open,
                         const std::string &close) {
     const std::string expr = cat(open, a.val, close);
-    if (!dec_able(src, heap_returns())) return {a.pre, expr};
+    if (!dec_able(src, heap_returns()) || is_imm_expr(src) || src.k == EK::None) return {a.pre, expr};
     std::optional<std::string> t = owned_temp(src, a.val);
     if (!t) {
         if (src.k == EK::Call || src.k == EK::MCall ||
@@ -4151,7 +4192,7 @@ V Emitter::ex_dotted(const std::string &name, const ExprList &args) {
     const std::string head = parts[0], meth = parts.back();
     bool upper = !head.empty() && head[0] >= 'A' && head[0] <= 'Z';
     bool local_head = sym.count(head) || (cap && cap->second.count(head));
-    if (!(upper && parts.size() == 2 && !local_head)) {
+    if (!upper || parts.size() != 2 || local_head) {
         ExprP node = mk_var(head);
         for (size_t i = 1; i + 1 < parts.size(); i++) node = mk_field(std::move(node), parts[i]);
         V o = ex(*node);
@@ -4306,7 +4347,7 @@ V Emitter::ex_mcall(const Expr &e) {
                 pre.push_back(cat("if (", st, " < 0) { vdrop_temp(", ta, "); ", err_bail(), " }"));
             else
                 pre.push_back(cat("if (", st, " < 0) { ", err_bail(), " }"));
-            pre.push_back(cat("Val ", tr, " = vnil();"));
+            pre.push_back(cat("Val ", tr, ";"));
             pre.push_back(cat("if (", st, ") { ", tr, " = vtag_payload(", ta, ");",
                               drop_a ? cat(" vdrop_temp(", ta, ");") : "", " } else {"));
             if (drop_a) pre.push_back(cat("    vdrop_temp(", ta, ");"));
@@ -4316,7 +4357,7 @@ V Emitter::ex_mcall(const Expr &e) {
             return {pre, tr};
         }
         pre.push_back(cat("int ", st, " = vopt_res_state(", ta, ");"));
-        pre.push_back(cat("Val ", tr, " = vnil();"));
+        pre.push_back(cat("Val ", tr, ";"));
         pre.push_back(cat("if (", st, " > 0) { ", tr, " = vtag_payload(", ta, ");",
                           drop_a ? cat(" vdrop_temp(", ta, ");") : "", " } else if (", st, " == 0) {"));
         if (drop_a) pre.push_back(cat("    vdrop_temp(", ta, ");"));
@@ -4411,10 +4452,12 @@ V Emitter::ex_mcall(const Expr &e) {
 
 V Emitter::ex_map_meth(const std::string &so, const std::vector<std::string> &po, const std::string &meth,
                        const ExprList &args) {
-    auto with_po = [&](V r) -> V {
-        std::vector<std::string> pre = po;
-        for (auto &p : r.pre) pre.push_back(p);
-        return {pre, r.val};
+    auto with_po = [&](const V &r) -> V {
+        std::vector<std::string> pre;
+        pre.reserve(po.size() + r.pre.size());
+        pre.insert(pre.end(), po.begin(), po.end());
+        pre.insert(pre.end(), r.pre.begin(), r.pre.end());
+        return {std::move(pre), r.val};
     };
     static const std::map<std::string, const char *> MAP_0 = {
         {"keys", "vmap_keys"}, {"items", "vmap_items"},
@@ -4471,10 +4514,12 @@ V Emitter::ex_map_meth(const std::string &so, const std::vector<std::string> &po
 
 V Emitter::ex_strvec_meth(const std::string &so, const std::vector<std::string> &po, const std::string &meth,
                           const ExprList &args) {
-    auto with_po = [&](V r) -> V {
-        std::vector<std::string> pre = po;
-        for (auto &p : r.pre) pre.push_back(p);
-        return {pre, r.val};
+    auto with_po = [&](const V &r) -> V {
+        std::vector<std::string> pre;
+        pre.reserve(po.size() + r.pre.size());
+        pre.insert(pre.end(), po.begin(), po.end());
+        pre.insert(pre.end(), r.pre.begin(), r.pre.end());
+        return {std::move(pre), r.val};
     };
     auto simple = SV_SIMPLE.find(meth);
     if (simple != SV_SIMPLE.end()) {
@@ -4727,7 +4772,6 @@ V Emitter::ex_fused_stream(const Expr &obj, const std::string &meth, const ExprL
     std::string idx_var = new_tmp("fi");
     std::string cur_var = new_tmp("fx");
     std::string err_lbl = "__ferr" + cur_var;
-    po.push_back(cat("Val ", cur_var, " = vnil();"));
 
     std::vector<std::string> loop_lines;
     loop_lines.push_back(cat("for (int64_t ", idx_var, " = 0; ", idx_var, " < ", w_var, "->len; ", idx_var, "++) {"));
@@ -4765,7 +4809,7 @@ V Emitter::ex_fused_stream(const Expr &obj, const std::string &meth, const ExprL
             loop_lines.push_back(cat("  Val ", cv, " = (", sv.val, ");"));
             loop_lines.push_back(cat("  int ", okv, " = vis_true(", cv, ");"));
             if (dec_able(ret_e, hr)) loop_lines.push_back(cat("  vdrop_temp(", cv, ");"));
-            loop_lines.push_back(cat("  if (!", okv, ") { vrc_dec(", cur_var, "); ", cur_var, " = vnil(); continue; }"));
+            loop_lines.push_back(cat("  if (!", okv, ") { vrc_dec(", cur_var, "); continue; }"));
         } else {
             std::string nv = new_tmp("fm");
             loop_lines.push_back(cat("  Val ", nv, " = (", keep(ret_e, sv.val), ");"));
@@ -4806,11 +4850,11 @@ V Emitter::ex_fused_stream(const Expr &obj, const std::string &meth, const ExprL
         for (const auto &l : fv.pre) loop_lines.push_back("  " + l);
         std::string nfv = new_tmp("fn");
         loop_lines.push_back(cat("  Val ", nfv, " = (", keep(fold_ret, fv.val), ");"));
-        loop_lines.push_back(cat("  vrc_dec(", cur_var, "); ", cur_var, " = vnil();"));
+        loop_lines.push_back(cat("  vrc_dec(", cur_var, ");"));
         loop_lines.push_back(cat("  vrc_dec(", out_var, ");"));
         loop_lines.push_back(cat("  ", out_var, " = ", nfv, ";"));
     } else {
-        loop_lines.push_back(cat("  vec_push(", vec_var, ", ", cur_var, "); ", cur_var, " = vnil();"));
+        loop_lines.push_back(cat("  vec_push(", vec_var, ", ", cur_var, ");"));
     }
     loop_lines.push_back("}");
     err_goto = saved_goto;
@@ -4818,10 +4862,14 @@ V Emitter::ex_fused_stream(const Expr &obj, const std::string &meth, const ExprL
     err_iter_depth = saved_iter_depth;
 
     bool used_err = false;
-    for (const auto &l : loop_lines) {
+    for (const auto &l : loop_lines)
         if (l.find(err_lbl) != std::string::npos) used_err = true;
-        po.push_back(l);
+    if (used_err) {
+        po.push_back(cat("Val ", cur_var, ";"));
+    } else {
+        loop_lines[1] = "  Val " + loop_lines[1].substr(2);
     }
+    for (const auto &l : loop_lines) po.push_back(l);
     if (used_err) {
         po.push_back(cat("if (0) { ", err_lbl, ": vdrop_temp(", cur_var, "); vrc_dec(", out_var,
                          "); vdrop_temp(", base_recv, "); ", err_bail(), " }"));
@@ -5346,8 +5394,8 @@ void Emitter::emit_scope_drops(const std::string &ind) {
 
 std::vector<std::string> Emitter::sorted_sym_names() const {
     std::vector<std::string> out;
+    out.reserve(sym.size());
     for (const auto &[name, _s] : sym) out.push_back(name);
-    std::sort(out.begin(), out.end());
     return out;
 }
 
@@ -5995,6 +6043,11 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
         }
         std::string cn = var_def(name, own, prel, selems);
         assigned.insert(name);
+        const bool already_checked =
+            !v.pre.empty() && v.pre.back() == err_check_line() && is_plain_ident(v.val);
+        const bool pure_val = v.pre.empty() && !may_raise(e) && e.k != EK::ParFor &&
+                              (e.k == EK::Num || e.k == EK::Bool || e.k == EK::None ||
+                               e.k == EK::Str || e.k == EK::RStr || e.k == EK::Var);
         if (is_relet) {
             std::string tmp = new_tmp("v");
             ln(ind, cat("Val ", tmp, " = (", v.val, ");"));
@@ -6003,7 +6056,7 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
         } else {
             ln(ind, cat(cn, " = (", v.val, ");"));
         }
-        emit_err_check(ind);
+        if (!already_checked && !pure_val) emit_err_check(ind);
         moved.erase(name);
         dropped.erase(name);
         if (!name.empty() && name[0] == '@' && !fresh) alias_temps.insert(name);
@@ -6111,14 +6164,10 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
             if (!v.pre.empty() && may_raise(e)) emit_err_check(ind);
             own = own_of(e);
             if ((tgt.empty() || tgt[0] != '@') && e.k == EK::Field) own = Own::Owned;
-            if (reclaim.count(tgt) && v.val.rfind("vlit(", 0) == 0) {
+            if (reclaim.count(tgt) && v.val.starts_with("vlit(")) {
                 v.val = "vstr(" + v.val.substr(5);
                 own = Own::Owned;
             }
-        }
-        if (reclaim.count(tgt) && v.val.rfind("vlit(", 0) == 0 && !self_concat) {
-            v.val = "vstr(" + v.val.substr(5);
-            own = Own::Owned;
         }
         bool release = (reclaim.count(tgt) || global_binding) && d != sym.end() &&
                        !moved.count(tgt) && !dropped.count(tgt);
@@ -6142,8 +6191,13 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
             if (self_concat)
                 for (auto &t : drop) ln(ind, cat("vdrop_temp(", t, ");"));
         } else {
+            const bool already_checked =
+                !v.pre.empty() && v.pre.back() == err_check_line() && is_plain_ident(v.val);
+            const bool pure_val = v.pre.empty() && !may_raise(e) && e.k != EK::ParFor &&
+                                  (e.k == EK::Num || e.k == EK::Bool || e.k == EK::None ||
+                                   e.k == EK::Str || e.k == EK::RStr || e.k == EK::Var);
             ln(ind, cat(cn, " = (", v.val, ");"));
-            emit_err_check(ind);
+            if (!already_checked && !pure_val) emit_err_check(ind);
         }
         moved.erase(tgt);
         dropped.erase(tgt);
@@ -6340,7 +6394,7 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
         const bool unseen = call.k == EK::MCall ||
             (call.k == EK::Call && !fns.count(call.a) &&
              (sym.count(call.a) || (cap && cap->second.count(call.a))));
-        const bool owned = dec_able(call, heap_returns());
+        const bool owned = dec_able(call, heap_returns()) && !is_imm_expr(call) && call.k != EK::None;
         if (owned || unseen) {
             std::string t = new_tmp("ex");
             ln(ind, cat("Val ", t, " = (", v.val, ");"));
@@ -6739,6 +6793,7 @@ void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params,
                         const std::string *fastkind, const std::string *fastname, bool positional,
                         char ret_early, const std::string *self_struct) {
     std::vector<std::string> names;
+    names.reserve(params.size());
     for (const auto &p : params) names.push_back(p.name);
     const size_t first_clo = clos.size();
     const std::string impl = positional ? cn + "_p" : cn;
@@ -6809,104 +6864,81 @@ void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params,
         ln("  ", cat("if (!args || args->len != ", names.size(), ") return varity(", names.size(), ", args);"));
     }
     ln("  ", "(void)cap;");
+    bool unconditional_fast = false;
     if (fastraw) {
         const std::string &kind = *fastkind;
+        const bool is_float_kind = (kind == "f64" || kind == "f64_dyn" || kind == "f64v");
+        const bool has_vec = (kind == "f64v" || kind == "i64v" || kind == "i64v_dyn");
         bool ret_bool = false;
         if (fastname) {
             auto ri = fn_ret.find(*fastname);
             if (ri != fn_ret.end() && ri->second && *ri->second == "bool") ret_bool = true;
         }
         const std::string vret =
-            ret_bool ? "vbool((__r) != 0)"
-                     : ((kind == "f64" || kind == "f64_dyn" || kind == "f64v") ? "vfloat(__r)" : "vint(__r)");
-        const std::set<std::string> empty_bs;
-        const std::set<std::string> &bv = (fastname && fastbool.count(*fastname)) ? fastbool[*fastname] : empty_bs;
-        if (kind == "f64") {
-            std::string checks, rawargs;
-            for (size_t i = 0; i < names.size(); i++) {
-                if (i) {
-                    checks += " && ";
-                    rawargs += ", ";
-                }
+            ret_bool ? "vbool((__r) != 0)" : (is_float_kind ? "vfloat(__r)" : "vint(__r)");
+        const char *ret_ct = is_float_kind ? "double" : "int64_t";
+        const std::set<std::string> empty_set;
+        const std::set<std::string> &bv =
+            (fastname && fastbool.count(*fastname)) ? fastbool[*fastname] : empty_set;
+        const std::set<std::string> &vv =
+            (has_vec && fastname && fastvec.count(*fastname)) ? fastvec[*fastname] : empty_set;
+        std::string checks, rawargs;
+        for (size_t i = 0; i < names.size(); i++) {
+            if (i) {
+                checks += " && ";
+                rawargs += ", ";
+            }
+            if (vv.count(names[i])) {
+                checks += cat(arg_exprs[i], ".tag == V_VEC && ",
+                              is_float_kind ? "vvec_all_float(" : "vvec_all_int(",
+                              arg_exprs[i], ".as.vec)");
+                rawargs += cat(arg_exprs[i], ".as.vec");
+            } else if (kind == "f64_dyn") {
+                checks += cat(arg_exprs[i], ".tag == V_FLOAT");
+                rawargs += cat(arg_exprs[i], ".as.fval");
+            } else if (is_float_kind) {
                 checks += cat("(", arg_exprs[i], ".tag == V_INT || ", arg_exprs[i], ".tag == V_FLOAT)");
                 rawargs += cat("(", arg_exprs[i], ".tag == V_INT ? (double)", arg_exprs[i],
                                ".as.ival : ", arg_exprs[i], ".as.fval)");
+            } else if (bv.count(names[i])) {
+                checks += cat(arg_exprs[i], ".tag == V_BOOL");
+                rawargs += cat("(int64_t)", arg_exprs[i], ".as.b");
+            } else {
+                checks += cat(arg_exprs[i], ".tag == V_INT");
+                rawargs += cat(arg_exprs[i], ".as.ival");
             }
-            ln("  ", cat("if (", checks.empty() ? "1" : checks, ") { double __r = ", *fastraw, "(", rawargs,
-                         "); if (verr_pending()) return verr_leave(); return ", vret, "; }"));
-        } else if (kind == "f64_dyn") {
-            std::string checks, rawargs;
-            for (size_t i = 0; i < names.size(); i++) {
-                if (i) {
-                    checks += " && ";
-                    rawargs += ", ";
-                }
-                checks += cat(arg_exprs[i], ".tag == V_FLOAT");
-                rawargs += cat(arg_exprs[i], ".as.fval");
-            }
-            ln("  ", cat("if (", checks.empty() ? "1" : checks, ") { double __r = ", *fastraw, "(", rawargs,
-                         "); if (verr_pending()) return verr_leave(); return ", vret, "; }"));
-        } else if (kind == "f64v") {
-            const std::set<std::string> &vv = fastvec[*fastname];
-            std::string checks, rawargs;
-            for (size_t i = 0; i < names.size(); i++) {
-                if (i) {
-                    checks += " && ";
-                    rawargs += ", ";
-                }
-                if (vv.count(names[i])) {
-                    checks += cat(arg_exprs[i], ".tag == V_VEC && vvec_all_float(", arg_exprs[i], ".as.vec)");
-                    rawargs += cat(arg_exprs[i], ".as.vec");
-                } else {
-                    checks += cat("(", arg_exprs[i], ".tag == V_INT || ", arg_exprs[i], ".tag == V_FLOAT)");
-                    rawargs += cat("(", arg_exprs[i], ".tag == V_INT ? (double)", arg_exprs[i],
-                                   ".as.ival : ", arg_exprs[i], ".as.fval)");
-                }
-            }
-            ln("  ", cat("if (", checks.empty() ? "1" : checks, ") { double __r = ", *fastraw, "(", rawargs,
-                         "); if (verr_pending()) return verr_leave(); return ", vret, "; }"));
-        } else if (kind == "i64v" || kind == "i64v_dyn") {
-            const std::set<std::string> &vv = fastvec[*fastname];
-            std::string checks, rawargs;
-            for (size_t i = 0; i < names.size(); i++) {
-                if (i) {
-                    checks += " && ";
-                    rawargs += ", ";
-                }
-                if (vv.count(names[i])) {
-                    checks += cat(arg_exprs[i], ".tag == V_VEC && vvec_all_int(", arg_exprs[i], ".as.vec)");
-                    rawargs += cat(arg_exprs[i], ".as.vec");
-                } else if (bv.count(names[i])) {
-                    checks += cat(arg_exprs[i], ".tag == V_BOOL");
-                    rawargs += cat("(int64_t)", arg_exprs[i], ".as.b");
-                } else {
-                    checks += cat(arg_exprs[i], ".tag == V_INT");
-                    rawargs += cat(arg_exprs[i], ".as.ival");
-                }
-            }
-            ln("  ", cat("if (", checks.empty() ? "1" : checks, ") { int64_t __r = ", *fastraw, "(", rawargs,
-                         "); if (verr_pending()) return verr_leave(); return ", vret, "; }"));
+        }
+        if (checks.empty()) {
+            ln("  ", cat(ret_ct, " __r = ", *fastraw, "(", rawargs,
+                         "); if (verr_pending()) return verr_leave(); return ", vret, ";"));
+            unconditional_fast = true;
         } else {
-            std::string checks, rawargs;
-            for (size_t i = 0; i < names.size(); i++) {
-                if (i) {
-                    checks += " && ";
-                    rawargs += ", ";
-                }
-                if (bv.count(names[i])) {
-                    checks += cat(arg_exprs[i], ".tag == V_BOOL");
-                    rawargs += cat("(int64_t)", arg_exprs[i], ".as.b");
-                } else {
-                    checks += cat(arg_exprs[i], ".tag == V_INT");
-                    rawargs += cat(arg_exprs[i], ".as.ival");
-                }
-            }
-            ln("  ", cat("if (", checks.empty() ? "1" : checks, ") { int64_t __r = ", *fastraw, "(", rawargs,
+            ln("  ", cat("if (", checks, ") { ", ret_ct, " __r = ", *fastraw, "(", rawargs,
                          "); if (verr_pending()) return verr_leave(); return ", vret, "; }"));
         }
     }
+    if (unconditional_fast) {
+        ln("", "}");
+        ln("", "");
+        cur_params = saved_params;
+        scalar_vars = saved_scalar_vars;
+        sym = saved_sym;
+        cap = saved_cap;
+        cap_slots = saved_cap_slots;
+        dfb = saved_dfb;
+        dfb_vars = std::move(saved_dfb_vars);
+        fin = saved_fin;
+        scopes = saved_scopes;
+        iter_cleanups = std::move(saved_iter_cleanups);
+        err_scope_depth = saved_err_scope_depth;
+        err_iter_depth = saved_err_iter_depth;
+        assigned = saved_assigned;
+        cur_ret_early = saved_ret_early;
+        var_structs = std::move(saved_var_structs);
+        return;
+    }
     ln("  ", "if (bdepth_push()) { vraise(\"recursion too deep\"); return vunwind; }");
-    ln("  ", "Val __ret = vnil();");
+    ln("  ", "Val __ret;");
     fn_defers = false;
     if (trace_lines) ln("  ", "const BLoc *__tr = _btrace_cur;");
     ln("  ", cat("volatile int64_t ", dfbname, " = vdfsp;"));
@@ -7006,9 +7038,6 @@ void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params,
             sym[n] = Sym{cname(n), own, "", ""};
             ln("  ", cat("Val BRAT_UNUSED ", cname(n), " = vnil();"));
         }
-        for (const auto &n : relet)
-            if (vars.count(n) && !ub_ints.count(n) && !ub_floats.count(n))
-                ln("  ", cat(slot_cn(n), " = vnil();"));
     }
     for (const auto &n : vars)
         if (caps_set.count(n) && !param_names.count(n))
@@ -7023,6 +7052,7 @@ void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params,
     nesting++;
     for (const Stmt *t : body) st(*t, "  ");
     nesting--;
+    if (!must_return(body)) ln("  ", "__ret = vnil();");
     ln("  ", cat(fin, ":"));
     if (move_rt) {
         emit_fn_drops("  ");
@@ -8133,7 +8163,6 @@ void Emitter::emit_prelude_tables() {
     ln("  ", "for (i = 0; VTAB[i].tag; i++) if (!strcmp(VTAB[i].tag, t)) return VTAB[i].disp;");
     ln("  ", "return NULL;");
     ln("", "}");
-    ln("", "static Val vcall_any(Val fn, Vec *a);");
     ln("", "static Val vcall_any(Val fn, Vec *a) {");
     ln("  ", "(void)a;");
     ln("  ", "if (fn.tag != V_TAG || strcmp(fn.as.tv->tag, \"closure\") || fn.as.tv->len != 2) { "
@@ -8493,8 +8522,9 @@ void Emitter::emit_main_close() {
         ln("  ", "fprintf(stderr, \"TypeError: main must return i64, got %s\\n\", __brat_tagname(__r));");
         ln("  ", "vrelease(__r);");
         ln("  ", "return 1;");
+    } else {
+        ln("  ", "return 0;");
     }
-    ln("  ", "return 0;");
     if (top_fail_used) {
         ln("", "__top_fail:");
         ln("  ", "bexit_release();");
@@ -8581,7 +8611,7 @@ std::vector<std::string> Emitter::emit_struct_conv(const std::string &sname) {
         const std::string &f = sfield.name;
         const std::string ft = sfield.ann.value_or("");
         const std::string ffn = ffi_c(f);
-        const std::string label = sname + "." + f;
+        const std::string label = cat(sname, ".", f);
         std::string body;
         if (!ft.starts_with("ptr[") && ft.find('[') != std::string::npos && !ft.empty() && ft.back() == ']') {
             auto lb = ft.find('[');
@@ -8785,7 +8815,7 @@ std::string Emitter::emit_program() {
         if (info.ctor || info.decl == nullptr) continue;
         bool ident = !cbname.empty() && (std::isalpha(static_cast<unsigned char>(cbname[0])) || cbname[0] == '_');
         for (char c : cbname)
-            if (!(std::isalnum(static_cast<unsigned char>(c)) || c == '_')) ident = false;
+            if (!std::isalnum(static_cast<unsigned char>(c)) && c != '_') ident = false;
         if (!ident) continue;
         const std::vector<Param> &params = info.decl->params;
         std::optional<std::string> ret;
@@ -9499,7 +9529,9 @@ std::string Emitter::err_check_line(const std::vector<std::string> &drops) {
 }
 
 void Emitter::emit_err_check(const std::string &ind, const std::vector<std::string> &drops) {
-    ln(ind, err_check_line(drops));
+    std::string line = ind + err_check_line(drops);
+    if (drops.empty() && !out.empty() && out.back() == line) return;
+    out.push_back(std::move(line));
 }
 
 std::pair<std::vector<std::string>, std::string> Emitter::out_addr(const Expr &e,
@@ -9644,8 +9676,9 @@ V Emitter::ex_call(const Expr &e) {
     };
     if (auto ro = READ_ONLY_1.find(name); ro != READ_ONLY_1.end()) {
         need_arity(args, 1, name);
-        const auto [pre_s, post_s] = ro->second;
-        return read_only_call(*args[0], [=](const std::string &v) { return cat(pre_s, v, post_s); });
+        const char *pre_s = ro->second.first;
+        const char *post_s = ro->second.second;
+        return read_only_call(*args[0], [pre_s, post_s](const std::string &v) { return cat(pre_s, v, post_s); });
     }
     if (name == "__at") {
         need_arity(args, 2, name);
@@ -9694,7 +9727,7 @@ V Emitter::ex_call(const Expr &e) {
             pre.push_back(cat("if (", st, " < 0) { vdrop_temp(", ta, "); ", err_bail(), " }"));
         else
             pre.push_back(cat("if (", st, " < 0) { ", err_bail(), " }"));
-        pre.push_back(cat("Val ", tr, " = vnil();"));
+        pre.push_back(cat("Val ", tr, ";"));
         pre.push_back(cat("if (", st, ") { ", tr, " = vtag_payload(", ta, ");",
                           drop_a ? cat(" vdrop_temp(", ta, ");") : "", " } else {"));
         if (drop_a) pre.push_back(cat("    vdrop_temp(", ta, ");"));

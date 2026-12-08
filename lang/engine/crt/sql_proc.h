@@ -959,29 +959,30 @@ BFN void vraise_errno(const char *fn) {
 BFN_HOT Val vstr_of(Val v) {
     if (v.tag == V_STR) return vrc_inc(v);
     if (v.tag == V_INT) {
-        uint64_t mag = (v.as.ival < 0) ? (0ULL - (uint64_t)v.as.ival) : (uint64_t)v.as.ival;
         char tmp[24];
-        int pos = 24;
-        do {
-            tmp[--pos] = (char)('0' + (mag % 10ULL));
-            mag /= 10ULL;
-        } while (mag != 0ULL);
-        if (v.as.ival < 0) tmp[--pos] = '-';
-        int len = 24 - pos;
-        if (len <= BRAT_SSO_MAX) return vstr_sso(tmp + pos, (size_t)len);
-        return vstrn(tmp + pos, (bint)len);
+        char *p = _bi64_fmt(v.as.ival, tmp + sizeof tmp);
+        size_t len = (size_t)((tmp + sizeof tmp) - p);
+        if (len <= BRAT_SSO_MAX) return vstr_sso(p, len);
+        return vstrn(p, (bint)len);
     }
     if (v.tag == V_BOOL) return v.as.b ? vstr_sso("true", 4) : vstr_sso("false", 5);
     if (v.tag == V_NIL) return vstr_sso("None", 4);
     bint n = vsprint_len_q(v, 0);
     if (verr_pending()) return vunwind;
-    char *b = (char *)malloc(n + 1);
-    if (!b) vfatal_oom();
-    bint wrote = vsprint_q(v, b, 0);
-    b[wrote] = 0;
-    Val r = vstrn(b, wrote);
-    free(b);
-    return r;
+    if (n <= BRAT_SSO_MAX) {
+        char sb[BRAT_SSO_MAX + 1];
+        bint wrote = vsprint_q(v, sb, 0);
+        if (verr_pending()) return vunwind;
+        return vstr_sso(sb, (size_t)wrote);
+    }
+    char *o = (char *)balloc_raw((size_t)n + 1);
+    bint wrote = vsprint_q(v, o, 0);
+    if (verr_pending()) {
+        vrc_dec(vstr_buf(o, 0));
+        return vunwind;
+    }
+    o[wrote] = 0;
+    return vstr_buf(o, wrote);
 }
 BFN_HOT int vis_space(char c) {
     return c == ' ' || c == '\t' || c == '\n' || c == '\v' || c == '\f' || c == '\r';
@@ -1831,7 +1832,7 @@ static int _bjson_parse_val(_BJsonIn *in, bint depth, Val *out) {
                 vrc_dec(vvecv(arr));
                 return 0;
             }
-            vec_push(arr, item);
+            vec_push_raw(arr, item);
             _bjson_ws(in);
             if (in->pos >= in->len) {
                 vrc_dec(vvecv(arr));
@@ -1934,7 +1935,7 @@ BFN Val vjson_parse(Val s) {
         return _verr_c(in.err);
     }
     Vec *a = vvec();
-    vec_push(a, root);
+    vec_push_raw(a, root);
     return vtagv("ok", a);
 }
 
@@ -1942,26 +1943,54 @@ typedef struct {
     char *buf;
     size_t len;
     size_t cap;
+    char sbuf[512];
 } _BJsonOut;
 
-static void _bjson_put(_BJsonOut *o, const char *s, size_t n) {
-    if (!n || verr_pending()) return;
+static void _bjson_free(_BJsonOut *o) {
+    if (o->buf && o->buf != o->sbuf) free(o->buf);
+    o->buf = NULL;
+    o->len = 0;
+    o->cap = 0;
+}
+
+static int _bjson_grow(_BJsonOut *o, size_t n) {
     if (n > BRAT_MAX_STR - o->len) {
-        free(o->buf); o->buf = NULL; o->len = 0; o->cap = 0;
+        _bjson_free(o);
         vraise("out of memory");
-        return;
+        return 0;
     }
-    if (o->len + n + 1 > o->cap) {
-        size_t need = o->len + n + 1;
-        size_t ncap = o->cap * 2;
-        if (ncap < need) ncap = need + 64;
-        char *nb = (char *)realloc(o->buf, ncap);
+    size_t need = o->len + n + 1;
+    size_t ncap = o->cap * 2;
+    if (ncap < need) ncap = need + 64;
+    char *nb;
+    if (o->buf == o->sbuf) {
+        nb = (char *)malloc(ncap);
+        if (!nb) vfatal_oom();
+        if (o->len) memcpy(nb, o->sbuf, o->len);
+    } else {
+        nb = (char *)realloc(o->buf, ncap);
         if (!nb) { free(o->buf); o->buf = NULL; vfatal_oom(); }
-        o->buf = nb;
-        o->cap = ncap;
+    }
+    o->buf = nb;
+    o->cap = ncap;
+    return 1;
+}
+
+static inline void _bjson_put(_BJsonOut *o, const char *s, size_t n) {
+    if (!n || verr_pending()) return;
+    if (BRAT_UNLIKELY(n >= o->cap - o->len)) {
+        if (!_bjson_grow(o, n)) return;
     }
     memcpy(o->buf + o->len, s, n);
     o->len += n;
+}
+
+static inline void _bjson_putc(_BJsonOut *o, char ch) {
+    if (verr_pending()) return;
+    if (BRAT_UNLIKELY(o->len + 1 >= o->cap)) {
+        if (!_bjson_grow(o, 1)) return;
+    }
+    o->buf[o->len++] = ch;
 }
 
 static void _bjson_spaces(_BJsonOut *o, bint count) {
@@ -1975,9 +2004,28 @@ static void _bjson_spaces(_BJsonOut *o, bint count) {
 
 static void _bjson_quote(_BJsonOut *o, const char *s, size_t n) {
     static const char hex[16] = "0123456789abcdef";
-    _bjson_put(o, "\"", 1);
-    size_t run = 0;
-    for (size_t i = 0; i < n && !verr_pending(); i++) {
+    if (verr_pending()) return;
+    size_t i = 0;
+    while (i < n) {
+        unsigned char c = (unsigned char)s[i];
+        if (c < 0x20u || c == '"' || c == '\\') break;
+        i++;
+    }
+    if (BRAT_LIKELY(i == n)) {
+        if (BRAT_UNLIKELY(n + 2 >= o->cap - o->len)) {
+            if (!_bjson_grow(o, n + 2)) return;
+        }
+        char *dst = o->buf + o->len;
+        dst[0] = '"';
+        if (n) memcpy(dst + 1, s, n);
+        dst[n + 1] = '"';
+        o->len += n + 2;
+        return;
+    }
+    _bjson_putc(o, '"');
+    if (i > 0) _bjson_put(o, s, i);
+    size_t run = i;
+    for (; i < n && !verr_pending(); i++) {
         unsigned char c = (unsigned char)s[i];
         const char *esc = NULL;
         char uesc[6];
@@ -2001,12 +2049,13 @@ static void _bjson_quote(_BJsonOut *o, const char *s, size_t n) {
         }
     }
     if (n > run && !verr_pending()) _bjson_put(o, s + run, n - run);
-    if (!verr_pending()) _bjson_put(o, "\"", 1);
+    if (!verr_pending()) _bjson_putc(o, '"');
 }
 
 typedef struct {
     Val kstr;
     bint idx;
+    unsigned char owned;
 } _BJsonKeyEnt;
 
 static int _bjson_key_cmp(const void *pa, const void *pb) {
@@ -2018,7 +2067,7 @@ static int _bjson_key_cmp(const void *pa, const void *pb) {
 static void _bjson_emit(_BJsonOut *o, Val v, bint indent, bint depth) {
     if (verr_pending()) return;
     if (depth >= BRAT_MAX_VALUE_DEPTH) {
-        free(o->buf); o->buf = NULL;
+        _bjson_free(o);
         vraise("recursion too deep");
         return;
     }
@@ -2030,9 +2079,9 @@ static void _bjson_emit(_BJsonOut *o, Val v, bint indent, bint depth) {
         _bjson_put(o, v.as.b ? "true" : "false", v.as.b ? 4u : 5u);
         return;
     case V_INT: {
-        char tmp[32];
-        int ln = snprintf(tmp, sizeof tmp, BINT_FMT, (bint)v.as.ival);
-        _bjson_put(o, tmp, (size_t)ln);
+        char tmp[24];
+        char *p = _bi64_fmt(v.as.ival, tmp + sizeof tmp);
+        _bjson_put(o, p, (size_t)((tmp + sizeof tmp) - p));
         return;
     }
     case V_FLOAT: {
@@ -2054,12 +2103,12 @@ static void _bjson_emit(_BJsonOut *o, Val v, bint indent, bint depth) {
             return;
         }
         if (indent <= 0) {
-            _bjson_put(o, "[", 1);
+            _bjson_putc(o, '[');
             for (bint i = 0; i < w->len && !verr_pending(); i++) {
-                if (i) _bjson_put(o, ",", 1);
+                if (i) _bjson_putc(o, ',');
                 _bjson_emit(o, w->items[i], 0, depth + 1);
             }
-            if (!verr_pending()) _bjson_put(o, "]", 1);
+            if (!verr_pending()) _bjson_putc(o, ']');
             return;
         }
         _bjson_put(o, "[\n", 2);
@@ -2069,29 +2118,36 @@ static void _bjson_emit(_BJsonOut *o, Val v, bint indent, bint depth) {
             _bjson_emit(o, w->items[i], indent, depth + 1);
         }
         if (!verr_pending()) {
-            _bjson_put(o, "\n", 1);
+            _bjson_putc(o, '\n');
             _bjson_spaces(o, depth * indent);
-            _bjson_put(o, "]", 1);
+            _bjson_putc(o, ']');
         }
         return;
     }
     case V_STRUCT: {
         Map *m = v.as.map;
         _BJsonKeyEnt sbuf[16];
-        _BJsonKeyEnt *ents = m->used <= 16 ? sbuf : (_BJsonKeyEnt *)malloc(sizeof(_BJsonKeyEnt) * (size_t)m->used);
+        _BJsonKeyEnt *ents = m->used <= 16 ? sbuf : (_BJsonKeyEnt *)malloc(bmul_size(m->used, sizeof(_BJsonKeyEnt)));
         if (!ents) vfatal_oom();
         size_t cnt = 0;
         for (bint i = 0; i < m->used; i++) {
             Val k = m->keys[i];
             if (k.tag == V_MOVED || vmapkey_reserved(k)) continue;
-            Val ks = (k.tag == V_STR) ? vrc_inc(k) : vstr_of(k);
-            if (verr_pending()) {
-                for (size_t j = 0; j < cnt; j++) vrc_dec(ents[j].kstr);
-                if (ents != sbuf) free(ents);
-                return;
+            unsigned char own = 0;
+            Val ks = k;
+            if (k.tag != V_STR) {
+                ks = vstr_of(k);
+                own = 1;
+                if (verr_pending()) {
+                    for (size_t j = 0; j < cnt; j++)
+                        if (ents[j].owned) vrc_dec(ents[j].kstr);
+                    if (ents != sbuf) free(ents);
+                    return;
+                }
             }
             ents[cnt].kstr = ks;
             ents[cnt].idx = i;
+            ents[cnt].owned = own;
             cnt++;
         }
         if (cnt == 0) {
@@ -2099,16 +2155,31 @@ static void _bjson_emit(_BJsonOut *o, Val v, bint indent, bint depth) {
             _bjson_put(o, "{}", 2);
             return;
         }
-        if (cnt > 1) qsort(ents, cnt, sizeof(_BJsonKeyEnt), _bjson_key_cmp);
+        if (cnt > 1) {
+            if (cnt <= 16) {
+                for (size_t i = 1; i < cnt; i++) {
+                    _BJsonKeyEnt cur = ents[i];
+                    const char *cs = vstr_c(&cur.kstr);
+                    size_t j = i;
+                    while (j > 0 && strcmp(vstr_c(&ents[j - 1].kstr), cs) > 0) {
+                        ents[j] = ents[j - 1];
+                        j--;
+                    }
+                    ents[j] = cur;
+                }
+            } else {
+                qsort(ents, cnt, sizeof(_BJsonKeyEnt), _bjson_key_cmp);
+            }
+        }
         if (indent <= 0) {
-            _bjson_put(o, "{", 1);
+            _bjson_putc(o, '{');
             for (size_t i = 0; i < cnt && !verr_pending(); i++) {
-                if (i) _bjson_put(o, ",", 1);
+                if (i) _bjson_putc(o, ',');
                 _bjson_quote(o, vstr_c(&ents[i].kstr), vstr_len_fast(&ents[i].kstr));
-                _bjson_put(o, ":", 1);
+                _bjson_putc(o, ':');
                 _bjson_emit(o, m->vals[ents[i].idx], 0, depth + 1);
             }
-            if (!verr_pending()) _bjson_put(o, "}", 1);
+            if (!verr_pending()) _bjson_putc(o, '}');
         } else {
             _bjson_put(o, "{\n", 2);
             for (size_t i = 0; i < cnt && !verr_pending(); i++) {
@@ -2119,12 +2190,13 @@ static void _bjson_emit(_BJsonOut *o, Val v, bint indent, bint depth) {
                 _bjson_emit(o, m->vals[ents[i].idx], indent, depth + 1);
             }
             if (!verr_pending()) {
-                _bjson_put(o, "\n", 1);
+                _bjson_putc(o, '\n');
                 _bjson_spaces(o, depth * indent);
-                _bjson_put(o, "}", 1);
+                _bjson_putc(o, '}');
             }
         }
-        for (size_t i = 0; i < cnt; i++) vrc_dec(ents[i].kstr);
+        for (size_t i = 0; i < cnt; i++)
+            if (ents[i].owned) vrc_dec(ents[i].kstr);
         if (ents != sbuf) free(ents);
         return;
     }
@@ -2142,17 +2214,16 @@ BFN Val vjson_stringify(Val v, Val indent_v) {
     bint indent = (indent_v.tag == V_INT) ? indent_v.as.ival : 0;
     if (indent > 64) indent = 64;
     _BJsonOut o;
-    o.cap = 128;
+    o.buf = o.sbuf;
+    o.cap = sizeof o.sbuf;
     o.len = 0;
-    o.buf = (char *)malloc(o.cap);
-    if (!o.buf) vfatal_oom();
     _bjson_emit(&o, v, indent, 0);
     if (verr_pending()) {
-        free(o.buf);
+        _bjson_free(&o);
         return vunwind;
     }
     Val res = vstrn(o.buf, (bint)o.len);
-    free(o.buf);
+    _bjson_free(&o);
     return res;
 }
 #endif

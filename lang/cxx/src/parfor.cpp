@@ -159,20 +159,22 @@ rows_of(const Bodies &bodies, const std::set<std::string> &externs,
     bool changed = true;
     while (changed) {
         changed = false;
-        for (const auto &[name, info] : bodies) {
-            (void)info;
+        for (const auto &entry : bodies) {
+            const std::string &name = entry.first;
+            auto &dst = rows[name];
             auto merge = [&](const std::string &key) {
-                if (!rows.count(key)) return;
-                for (const auto &eff : rows[key])
-                    if (!rows[name].count(eff)) {
-                        rows[name].insert(eff);
-                        changed = true;
-                    }
+                if (key == name) return;
+                auto it = rows.find(key);
+                if (it == rows.end()) return;
+                for (const auto &eff : it->second) {
+                    if (dst.insert(eff).second) changed = true;
+                }
             };
             for (const auto &c : fcalls[name]) merge(c);
             for (const auto &m : mcalls[name]) {
-                if (by_short.count(m)) {
-                    for (const auto &k : by_short[m]) merge(k);
+                auto sit = by_short.find(m);
+                if (sit != by_short.end()) {
+                    for (const auto &k : sit->second) merge(k);
                 } else {
                     merge(m);
                 }

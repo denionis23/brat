@@ -125,10 +125,10 @@ bool parse_c_header(std::string_view text,
                     CDecl &out,
                     std::string &err);
 
-ResolvedCType resolve_c_type(const CDecl *cdecl, std::string_view raw_type, const TargetModel &tm);
+ResolvedCType resolve_c_type(const CDecl *decl, std::string_view raw_type, const TargetModel &tm);
 
 bool parse_c_callback(std::string_view ctype,
-                      const CDecl *cdecl,
+                      const CDecl *decl,
                       std::string &ret_out,
                       std::vector<std::string> &params_out);
 
@@ -136,7 +136,7 @@ bool parse_brat_callback(std::string_view ann,
                          std::string &ret_out,
                          std::vector<std::string> &params_out);
 
-bool is_const_pointee(std::string_view ct, const CDecl *cdecl = nullptr);
+bool is_const_pointee(std::string_view ct, const CDecl *decl = nullptr);
 
 std::optional<std::pair<std::string, int64_t>> parse_array_field_type(std::string_view t);
 std::string element_of_ptr(std::string_view t);
@@ -153,20 +153,20 @@ std::map<std::string, RecordLayout> compute_brat_struct_layout(
     const std::set<std::string> &unions,
     const TargetModel &tm);
 
-std::map<std::string, RecordLayout> compute_c_struct_layout(const CDecl &cdecl,
+std::map<std::string, RecordLayout> compute_c_struct_layout(const CDecl &decl,
                                                             const TargetModel &tm);
 
-std::set<std::string> platform_width_uses(const CDecl &cdecl);
+std::set<std::string> platform_width_uses(const CDecl &decl);
 
 std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
-    const CDecl &cdecl,
+    const CDecl &decl,
     std::string_view header_name,
     std::string_view lib,
     bool inline_arrays,
     const TargetModel &tm);
 
 std::pair<std::string, std::vector<std::string>> emit_lang_bindings(
-    const CDecl &cdecl,
+    const CDecl &decl,
     std::string_view header_name,
     std::string_view lang,
     std::string_view lib,

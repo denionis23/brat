@@ -143,8 +143,15 @@ static const char *_brat_vtag_disp(const char *t);
 
 #if defined(__GNUC__) || defined(__clang__)
 #define BRAT_UNUSED __attribute__((unused))
+#define BRAT_NOINLINE __attribute__((noinline))
 #else
 #define BRAT_UNUSED
+#define BRAT_NOINLINE
+#endif
+#if defined(_MSC_VER)
+#define BRAT_NORETURN __declspec(noreturn)
+#else
+#define BRAT_NORETURN __attribute__((noreturn))
 #endif
 
 #include <stdint.h>
@@ -156,6 +163,35 @@ _Static_assert(sizeof(bint) == 8, "BRAT i64 must be 64 bits");
 _Static_assert(CHAR_BIT == 8, "BRAT assumes 8-bit bytes");
 
 #define BINT_FMT "%" PRId64
+
+static inline char *_bi64_fmt(bint val, char *end) {
+    static const char d2[200] =
+        "0001020304050607080910111213141516171819"
+        "2021222324252627282930313233343536373839"
+        "4041424344454647484950515253545556575859"
+        "6061626364656667686970717273747576777879"
+        "8081828384858687888990919293949596979899";
+    uint64_t u = (val < 0) ? (0ULL - (uint64_t)val) : (uint64_t)val;
+    char *p = end;
+    while (u >= 100ULL) {
+        uint64_t q = u / 100ULL;
+        unsigned r = (unsigned)((u - q * 100ULL) * 2ULL);
+        p -= 2;
+        p[0] = d2[r];
+        p[1] = d2[r + 1u];
+        u = q;
+    }
+    if (u >= 10ULL) {
+        unsigned r = (unsigned)(u * 2ULL);
+        p -= 2;
+        p[0] = d2[r];
+        p[1] = d2[r + 1u];
+    } else {
+        *--p = (char)('0' + (unsigned)u);
+    }
+    if (val < 0) *--p = '-';
+    return p;
+}
 
 static inline const char *_bmemmem(const char *hay, size_t hlen, const char *ndl, size_t nlen) {
     if (nlen == 0) return hay;
@@ -259,6 +295,7 @@ static BStripeLock BRAT_UNUSED _brat_stripes[64] = { BSTRIPE_16_, BSTRIPE_16_, B
 #endif
 #if defined(__GNUC__) || defined(__clang__)
 #define BRAT_LIKELY(x_) (__builtin_expect(!!(x_), 1))
+#define BRAT_UNLIKELY(x_) (__builtin_expect(!!(x_), 0))
 static inline int _brat_load_acq_i32(const int *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
 static inline void _brat_store_rel_i32(int *p, int v) { __atomic_store_n(p, v, __ATOMIC_RELEASE); }
 static inline void *_brat_load_acq_ptr(void *const *p) { return __atomic_load_n(p, __ATOMIC_ACQUIRE); }
@@ -267,6 +304,7 @@ static inline uint64_t _brat_load_rlx_u64(const uint64_t *p) { return __atomic_l
 static inline void _brat_store_rlx_u64(uint64_t *p, uint64_t v) { __atomic_store_n(p, v, __ATOMIC_RELAXED); }
 #elif defined(_MSC_VER)
 #define BRAT_LIKELY(x_) (x_)
+#define BRAT_UNLIKELY(x_) (x_)
 static inline int _brat_load_acq_i32(const int *p) { return (int)InterlockedOr((volatile LONG *)p, 0); }
 static inline void _brat_store_rel_i32(int *p, int v) { InterlockedExchange((volatile LONG *)p, (LONG)v); }
 static inline void *_brat_load_acq_ptr(void *const *p) { return InterlockedCompareExchangePointer((void *volatile *)p, NULL, NULL); }
@@ -275,6 +313,7 @@ static inline uint64_t _brat_load_rlx_u64(const uint64_t *p) { return (uint64_t)
 static inline void _brat_store_rlx_u64(uint64_t *p, uint64_t v) { InterlockedExchange64((volatile LONG64 *)p, (LONG64)v); }
 #else
 #define BRAT_LIKELY(x_) (x_)
+#define BRAT_UNLIKELY(x_) (x_)
 static inline int _brat_load_acq_i32(const int *p) { return *p; }
 static inline void _brat_store_rel_i32(int *p, int v) { *p = v; }
 static inline void *_brat_load_acq_ptr(void *const *p) { return *p; }
@@ -301,7 +340,7 @@ typedef struct BHead {
     struct BHead *arena_next;
 } BHead;
 BFN void vraise(const char *msg);
-BFN Val vstr_of(Val v);
+BFN_HOT Val vstr_of(Val v);
 BFN void vraisef(const char *fmt, const char *arg);
 
 #define BRAT_MAX_VALUE_DEPTH 2000
@@ -364,21 +403,25 @@ BFN void vtrace_print_cur_line(void) {
 }
 
 BFN bint vsprint_len_q(Val v, bint q);
-BFN_HOT int verr_pending(void);
+BFN bint vsprint_q(Val v, char *o, bint q);
+static BTLS int _verr_pending;
+static BTLS int _verr_exc;
+BFN_HOT int verr_pending(void) { return BRAT_UNLIKELY(_verr_pending); }
+BFN_HOT int bverr_unlikely(void) { return BRAT_UNLIKELY(_verr_pending); }
 BFN Val verr_take(void);
 BFN bint utf8_cplen(const char *s);
 BFN void vjprint(Val v);
 
 BFN bint veq(Val a, Val b);
 BFN Val vat(Val a, Val i);
-BFN Val vlen(Val a);
+BFN_HOT Val vlen(Val a);
 BFN Val vset_at(Val m, Val k, Val v);
 BFN double vnum(Val v);
 BFN_HOT Val vint(bint n);
 BFN_HOT Val vfloat(double f);
 BFN Val vstr(const char *s);
 BFN Val vstrn(const char *s, bint n);
-BFN Vec *vvec(void);
+BFN_HOT Vec *vvec(void);
 BFN Vec *vvec_cap(bint cap);
 BFN_HOT Val vvecv(Vec *v);
 BFN_HOT Val vclosure0(bint code);
@@ -414,7 +457,10 @@ BTLS Val vunwind;
 static BTLS Val vunwind;
 #endif
 
-static void vfatal_oom(void);
+static BRAT_NORETURN void vfatal_oom(void) {
+    fputs("brat: out of memory\n", stderr);
+    abort();
+}
 
 BFN void *bgrow(void *p, size_t n) {
     void *q = realloc(p, n);
@@ -428,10 +474,10 @@ BFN bint vput(char *o, const char *s) {
     return n;
 }
 
-BFN_HOT Val vnil(void) { Val v; v.tag = V_NIL; v.sso = 0; v.imm = 0; v.as.ival = 0; return v; }
-BFN_HOT Val vbool(bint b) { Val v; v.tag = V_BOOL; v.sso = 0; v.imm = 0; v.as.b = b ? 1 : 0; return v; }
-BFN_HOT Val vint(bint n) { Val v; v.tag = V_INT; v.sso = 0; v.imm = 0; v.as.ival = n; return v; }
-BFN_HOT Val vfloat(double n) { Val v; v.tag = V_FLOAT; v.sso = 0; v.imm = 0; v.as.fval = n; return v; }
+BFN_HOT Val vnil(void) { Val v; v.tag = V_NIL; v.sso = 0; v.imm = 1; v.as.ival = 0; return v; }
+BFN_HOT Val vbool(bint b) { Val v; v.tag = V_BOOL; v.sso = 0; v.imm = 1; v.as.b = b ? 1 : 0; return v; }
+BFN_HOT Val vint(bint n) { Val v; v.tag = V_INT; v.sso = 0; v.imm = 1; v.as.ival = n; return v; }
+BFN_HOT Val vfloat(double n) { Val v; v.tag = V_FLOAT; v.sso = 0; v.imm = 1; v.as.fval = n; return v; }
 
 BFN_HOT Val vstr_sso(const char *s, size_t n) {
     Val v;
@@ -684,8 +730,8 @@ BFN char *vstr_pin_ret(Val v) {
     return copy;
 }
 
-static void *balloc(size_t n);
-static void vfatal_oom(void);
+BFN void *balloc(size_t n);
+BFN void *balloc_raw(size_t n);
 static BTLS int barena_depth = 0;
 typedef struct { const char *src; BHead *hdr; } BLitEnt;
 typedef struct BLitTab { size_t mask; struct BLitTab *prev; BLitEnt ent[]; } BLitTab;
@@ -738,7 +784,7 @@ static Val vlit_slow(const char *s, size_t n) {
         if (!hdr) {
             int saved = barena_depth;
             barena_depth = 0;
-            char *p = (char *)balloc(n + 1);
+            char *p = (char *)balloc_raw(n + 1);
             barena_depth = saved;
             memcpy(p, s, n + 1);
             hdr = (BHead *)p - 1;
@@ -792,7 +838,6 @@ static locale_t _brat_c_locale(void) {
     return _bcloc_val;
 }
 #endif
-static void vfatal_oom(void);
 BFN double _bstrtod_c(const char *s, size_t n, int *ok_out) {
     if (n == 0 || memchr(s, ',', n) != NULL || memchr(s, 0, n) != NULL) {
         if (ok_out) *ok_out = 0;
@@ -839,10 +884,6 @@ BFN double _bstrtod_c(const char *s, size_t n, int *ok_out) {
     return ok ? v : 0.0;
 }
 
-static void vfatal_oom(void) {
-    fputs("brat: out of memory\n", stderr);
-    abort();
-}
 #define BARENA_FLAG ((bint)1 << 62)
 #if defined(__GNUC__) || defined(__clang__)
 #define BRC_LOAD(h) (_BRAT_MT() ? __atomic_load_n(&(h)->rc, __ATOMIC_ACQUIRE) : (h)->rc)
@@ -950,7 +991,7 @@ static void *barena_alloc(size_t need) {
         if (cap > SIZE_MAX - BARENA_HDR) vfatal_oom();
         BChunk *nc = barena_pool_get(cap);
         if (!nc) nc = (BChunk *)malloc(BARENA_HDR + cap);
-        if (!nc) { fputs("brat: out of memory\n", stderr); abort(); }
+        if (!nc) vfatal_oom();
         nc->prev = barena_top;
         nc->used = 0;
         nc->cap = cap;
@@ -971,14 +1012,14 @@ BFN int bsize_over_bint(size_t n) {
     return 0;
 #endif
 }
-BFN void *balloc(size_t n) {
+static inline void *_balloc_impl(size_t n, int zero_body) {
     if (barena_depth > 0) {
         if (n > SIZE_MAX - sizeof(size_t) - sizeof(BHead) ||
             bsize_over_bint(n)) vfatal_oom();
         char *base = (char *)barena_alloc(sizeof(size_t) + sizeof(BHead) + n);
         *(size_t *)base = n;
         BHead *ah = (BHead *)(base + sizeof(size_t));
-        memset(ah, 0, sizeof(BHead) + n);
+        memset(ah, 0, zero_body ? (sizeof(BHead) + n) : sizeof(BHead));
         ah->rc = 1 | BARENA_FLAG;
         ah->cap = (bint)n;
         ah->arena_next = barena_top->allocs;
@@ -986,12 +1027,17 @@ BFN void *balloc(size_t n) {
         return ah + 1;
     }
     if (n > SIZE_MAX - sizeof(BHead) || bsize_over_bint(n)) vfatal_oom();
-    BHead *h = (BHead *)calloc(1, sizeof(BHead) + n);
+    BHead *h = zero_body
+        ? (BHead *)calloc(1, sizeof(BHead) + n)
+        : (BHead *)malloc(sizeof(BHead) + n);
     if (!h) vfatal_oom();
+    if (!zero_body) memset(h, 0, sizeof(BHead));
     h->rc = 1;
     h->cap = (bint)n;
     return h + 1;
 }
+BFN void *balloc(size_t n) { return _balloc_impl(n, 1); }
+BFN void *balloc_raw(size_t n) { return _balloc_impl(n, 0); }
 BFN void *bgrow_rc(void *p, size_t n) {
     BHead *h = p ? (BHead *)p - 1 : 0;
     if (h && BIS_ARENA(h)) {
@@ -1189,51 +1235,42 @@ BFN void brat_mt_enable(void) {
 __attribute__((destructor)) static void _btls_pool_dtor(void) { _btls_pool_drain(); }
 #endif
 
-static void vrc_dec_slow(Val v) {
-    if (v.imm) return;
-    int _pend = verr_pending();
-    void *_uw_head = _pend ? vhead_of(vunwind) : 0;
-    if (_pend && vhead_of(v) == _uw_head) return;
-    if (v.tag == V_STR) {
-        char *s = v.as.str;
-        if (s) {
-            BHead *h = (BHead *)s - 1;
-            { bint _rc = BRC_LOAD(h); if (_rc > 0 && !(_rc & BARENA_FLAG) && BRC_SUB(h) == 0) free(h); }
-        }
-        return;
+static inline void _vrc_dec_str(Val v) {
+    char *s = v.as.str;
+    if (s) {
+        BHead *h = (BHead *)s - 1;
+        bint rc = BRC_LOAD(h);
+        if (rc > 0 && !(rc & BARENA_FLAG) && BRC_SUB(h) == 0) free(h);
     }
-    if (v.tag != V_VEC && v.tag != V_STRUCT && v.tag != V_TAG) return;
+}
+static inline int _vrc_is_ctr(Val x) {
+    return !x.imm && (x.tag == V_VEC || x.tag == V_STRUCT || x.tag == V_TAG);
+}
+static BRAT_NOINLINE void vrc_dec_walk(Val v, int already_zero, int _pend, void *_uw_head) {
     BVRelEnt _sbuf[64];
     BVRelEnt *_stk = _sbuf;
     size_t _sp = 0, _cap = 64;
-    if (v.tag == V_STRUCT) {
-        Map *map = v.as.map;
-        if (!map) return;
-        BHead *h = (BHead *)map - 1;
-        if (BIS_ARENA(h) || BRC_LOAD(h) <= 0 || BRC_SUB(h) != 0) return;
-        if (vclosure_env_map(map)) {
-            for (bint i = 0; i < map->len; i++)
-                if (i != map->bad_key) BVREL_PUSH_(map->vals[i]);
-        } else {
-            for (bint i = 0; i < map->used; i++) {
-                if (!map->shape) BVREL_PUSH_(map->keys[i]);
-                BVREL_PUSH_(map->vals[i]);
+    if (already_zero) {
+        BVREL_RAW_(v, 1);
+        if (v.tag == V_STRUCT) {
+            Map *map = v.as.map;
+            if (vclosure_env_map(map)) {
+                for (bint i = 0; i < map->len; i++)
+                    if (i != map->bad_key) BVREL_PUSH_(map->vals[i]);
+            } else {
+                for (bint i = 0; i < map->used; i++) {
+                    if (!map->shape) BVREL_PUSH_(map->keys[i]);
+                    BVREL_PUSH_(map->vals[i]);
+                }
             }
+        } else {
+            Vec *vec = (v.tag == V_VEC) ? v.as.vec : v.as.tv;
+            for (bint i = 0; i < vec->len; i++) BVREL_PUSH_(vec->items[i]);
         }
-        BMAP_FREE_ARRS(map);
-        bmap_recycle(h);
-        if (_sp == 0) return;
-    } else if (v.tag == V_VEC) {
-        Vec *vec = v.as.vec;
-        if (!vec) return;
-        BHead *h = (BHead *)vec - 1;
-        if (BIS_ARENA(h) || BRC_LOAD(h) <= 0 || BRC_SUB(h) != 0) return;
-        for (bint i = 0; i < vec->len; i++) BVREL_PUSH_(vec->items[i]);
-        BVEC_FREE_ITEMS(vec);
-        bvec_recycle(h);
-        if (_sp == 0) return;
     } else {
-        _stk[_sp].v = v; _stk[_sp].post = 0; _sp++;
+        _stk[_sp].v = v;
+        _stk[_sp].post = 0;
+        _sp++;
     }
     while (_sp > 0) {
         BVRelEnt _ent = _stk[--_sp];
@@ -1257,11 +1294,15 @@ static void vrc_dec_slow(Val v) {
         if (cur.imm) continue;
         if (_pend && vhead_of(cur) == _uw_head) continue;
         switch (cur.tag) {
+        case V_STR:
+            _vrc_dec_str(cur);
+            break;
         case V_VEC: {
             Vec *vec = cur.as.vec;
             if (vec) {
                 BHead *h = (BHead *)vec - 1;
-                if (!BIS_ARENA(h) && BRC_LOAD(h) > 0 && BRC_SUB(h) == 0) {
+                bint rc = BRC_LOAD(h);
+                if (rc > 0 && !(rc & BARENA_FLAG) && BRC_SUB(h) == 0) {
                     BVREL_RAW_(cur, 1);
                     for (bint i = 0; i < vec->len; i++) BVREL_PUSH_(vec->items[i]);
                 }
@@ -1272,7 +1313,8 @@ static void vrc_dec_slow(Val v) {
             Map *map = cur.as.map;
             if (map) {
                 BHead *h = (BHead *)map - 1;
-                if (!BIS_ARENA(h) && BRC_LOAD(h) > 0 && BRC_SUB(h) == 0) {
+                bint rc = BRC_LOAD(h);
+                if (rc > 0 && !(rc & BARENA_FLAG) && BRC_SUB(h) == 0) {
                     BVREL_RAW_(cur, 1);
                     if (vclosure_env_map(map)) {
                         for (bint i = 0; i < map->len; i++)
@@ -1291,7 +1333,8 @@ static void vrc_dec_slow(Val v) {
             Vec *args = cur.as.tv;
             if (args) {
                 BHead *h = (BHead *)args - 1;
-                if (!BIS_ARENA(h) && BRC_LOAD(h) > 0 && BRC_SUB(h) == 0) {
+                bint rc = BRC_LOAD(h);
+                if (rc > 0 && !(rc & BARENA_FLAG) && BRC_SUB(h) == 0) {
                     BVREL_RAW_(cur, 1);
                     for (bint i = 0; i < args->len; i++) BVREL_PUSH_(args->items[i]);
                 }
@@ -1302,6 +1345,67 @@ static void vrc_dec_slow(Val v) {
         }
     }
     if (_stk != _sbuf) free(_stk);
+}
+static void vrc_dec_slow(Val v) {
+    if (v.imm) return;
+    if (BRAT_UNLIKELY(_verr_pending)) {
+        void *uw = vhead_of(vunwind);
+        if (vhead_of(v) == uw) return;
+        vrc_dec_walk(v, 0, 1, uw);
+        return;
+    }
+    if (v.tag == V_STR) {
+        _vrc_dec_str(v);
+        return;
+    }
+    if (v.tag == V_STRUCT) {
+        Map *map = v.as.map;
+        if (!map) return;
+        BHead *h = (BHead *)map - 1;
+        bint rc = BRC_LOAD(h);
+        if (rc <= 0 || (rc & BARENA_FLAG) || BRC_SUB(h) != 0) return;
+        if (!vclosure_env_map(map)) {
+            int has_ctr = 0;
+            for (bint i = 0; i < map->used; i++) {
+                if ((!map->shape && _vrc_is_ctr(map->keys[i])) || _vrc_is_ctr(map->vals[i])) {
+                    has_ctr = 1;
+                    break;
+                }
+            }
+            if (!has_ctr) {
+                for (bint i = 0; i < map->used; i++) {
+                    if (!map->shape && !map->keys[i].imm && map->keys[i].tag == V_STR)
+                        _vrc_dec_str(map->keys[i]);
+                    if (!map->vals[i].imm && map->vals[i].tag == V_STR)
+                        _vrc_dec_str(map->vals[i]);
+                }
+                BMAP_FREE_ARRS(map);
+                bmap_recycle(h);
+                return;
+            }
+        }
+        vrc_dec_walk(v, 1, 0, 0);
+        return;
+    }
+    if (v.tag == V_VEC || v.tag == V_TAG) {
+        Vec *vec = (v.tag == V_VEC) ? v.as.vec : v.as.tv;
+        if (!vec) return;
+        BHead *h = (BHead *)vec - 1;
+        bint rc = BRC_LOAD(h);
+        if (rc <= 0 || (rc & BARENA_FLAG) || BRC_SUB(h) != 0) return;
+        for (bint i = 0; i < vec->len; i++) {
+            if (_vrc_is_ctr(vec->items[i])) {
+                vrc_dec_walk(v, 1, 0, 0);
+                return;
+            }
+        }
+        for (bint i = 0; i < vec->len; i++) {
+            if (!vec->items[i].imm && vec->items[i].tag == V_STR)
+                _vrc_dec_str(vec->items[i]);
+        }
+        BVEC_FREE_ITEMS(vec);
+        bvec_recycle(h);
+    }
 }
 #undef BVREL_PUSH_
 #undef BVREL_RAW_
@@ -1358,7 +1462,7 @@ BFN Val vstr_buf(char *o, bint n) {
 BFN Val vstrn(const char *s, bint n) {
     if (n <= 0) return vstr_sso("", 0);
     if ((size_t)n <= BRAT_SSO_MAX) return vstr_sso(s, (size_t)n);
-    char *o = (char *)balloc((size_t)n + 1); memcpy(o, s, (size_t)n); o[n] = 0; return vstr_buf(o, n);
+    char *o = (char *)balloc_raw((size_t)n + 1); memcpy(o, s, (size_t)n); o[n] = 0; return vstr_buf(o, n);
 }
 BFN_HOT Vec *vvec(void) {
     Vec *v = bvec_alloc();
@@ -1384,7 +1488,7 @@ BFN Vec *vvec_cap(bint cap) {
 BFN Val vstr(const char *s) {
     size_t n = strlen(s);
     if (n <= BRAT_SSO_MAX) return vstr_sso(s, n);
-    char *o = (char *)balloc(n + 1);
+    char *o = (char *)balloc_raw(n + 1);
     memcpy(o, s, n + 1);
     return vstr_buf(o, (bint)n);
 }
@@ -1477,20 +1581,10 @@ BFN void vdrop(Val v) {
     }
 }
 BFN_HOT void vrelease(Val v) {
-    if (v.imm) return;
-    switch (v.tag) {
-    case V_STR:
-    case V_VEC:
-    case V_STRUCT:
-    case V_TAG:
-        vrc_dec_slow(v);
-        return;
-    default:
-        return;
-    }
+    vrc_dec(v);
 }
 BFN void vrelease1(Val v) {
-    vrelease(v);
+    vrc_dec(v);
 }
 BFN int vptr_live(Val p) {
     if (p.as.ival > 0) return 1;
@@ -1498,8 +1592,7 @@ BFN int vptr_live(Val p) {
     return 0;
 }
 BFN_HOT void vdrop_temp(Val v) {
-    if (v.imm) return;
-    if (v.tag == V_VEC || v.tag == V_TAG || v.tag == V_STRUCT || v.tag == V_STR) vrc_dec_slow(v);
+    vrc_dec(v);
 }
 BFN void *vhead_of(Val v) {
     switch (v.tag) {
@@ -1636,7 +1729,7 @@ BFN void vclosure_env_set_weak_capture(Val closure, bint slot) {
 
 static bmutex_t _vshp_mu = BMUTEX_INIT;
 BFN_HOT Map *vmap_shaped(BShape *shp, const char *type, const char *const *fnames, bint n) {
-    if (!_brat_load_acq_i32(&shp->ready)) {
+    if (BRAT_UNLIKELY(!_brat_load_acq_i32(&shp->ready))) {
         BMUTEX_LOCK(&_vshp_mu);
         if (!shp->ready) {
             Val *ks = (Val *)malloc(bmul_size(n > 0 ? n : 1, sizeof(Val)));
@@ -1649,8 +1742,6 @@ BFN_HOT Map *vmap_shaped(BShape *shp, const char *type, const char *const *fname
         }
         BMUTEX_UNLOCK(&_vshp_mu);
     }
-    size_t vbytes = (n <= 2) ? 0 : bmul_size(n, sizeof(Val));
-    if (vbytes > SIZE_MAX - sizeof(Map)) vfatal_oom();
     Map *m;
     if (n <= 2) {
         m = bmap_alloc();
@@ -1658,6 +1749,8 @@ BFN_HOT Map *vmap_shaped(BShape *shp, const char *type, const char *const *fname
         m->inl_v[1] = vnil();
         m->vals = m->inl_v;
     } else {
+        size_t vbytes = bmul_size(n, sizeof(Val));
+        if (vbytes > SIZE_MAX - sizeof(Map)) vfatal_oom();
         m = (Map *)balloc(sizeof(Map) + vbytes);
         m->vals = (Val *)(m + 1);
     }
@@ -1834,7 +1927,7 @@ BFN void map_unshape(Map *m) {
     m->cap = cap;
     m->shape = 0;
     m->inline_vals = 0;
-    if (m->len > 4) map_idx_rebuild(m);
+    if (m->len > 8) map_idx_rebuild(m);
 }
 
 static bint vmap_key_same_d(Val a, Val b, int depth) {
@@ -1927,7 +2020,7 @@ BFN_HOT bint map_find_cstr(Map *m, const char *k, size_t kl) {
 }
 BFN void map_idx_put(Map *m, bint pos, uint64_t h) {
     if (!m->slots) {
-        if (m->len > 4) map_idx_rebuild(m);
+        if (m->len > 8) map_idx_rebuild(m);
         return;
     }
     if ((m->idx_used + 1) * 4 >= m->idx_cap * 3) {
@@ -2379,6 +2472,26 @@ static inline void _bic_record(BFieldIC *ic, const BShape *sh, bint at) {
         ic->slots[0] = at;
     }
 }
+BFN_HOT Val *map_get_ic_n(Map *m, const char *k, size_t kl, BFieldIC *ic) {
+    if (ic) {
+        bint sl = -1;
+        const BShape *sh = m->shape;
+        if (sh) {
+            if (_bic_match_shape(ic, sh, &sl)) return sl >= 0 ? &m->vals[sl] : 0;
+        } else {
+            int have_kl = 1;
+            if (_bic_match_unshaped(ic, m, k, &kl, &have_kl, &sl))
+                return &m->vals[sl];
+        }
+    }
+    bint at = map_find_cstr(m, k, kl);
+    if (at < 0) {
+        if (ic && m->shape) _bic_record(ic, m->shape, -1);
+        return 0;
+    }
+    _bic_record(ic, m->shape, at);
+    return &m->vals[at];
+}
 BFN_HOT Val *map_get_ic(Map *m, const char *k, BFieldIC *ic) {
     size_t kl = 0;
     int have_kl = 0;
@@ -2452,7 +2565,7 @@ BFN bint map_del_v(Map *m, Val k) {
     return 1;
 }
 
-BFN bint vmapkey_reserved(Val k);
+BFN_HOT bint vmapkey_reserved(Val k);
 BFN Val vmapkey_err(void);
 static inline int _vmap_key_guard(Val k, Val *err_out) {
     if (vmapkey_reserved(k)) { *err_out = vmapkey_err(); return 0; }
@@ -2520,8 +2633,8 @@ BFN Val vmap_del(Val m, Val k) {
     return vbool(map_del_v(m.as.map, k));
 }
 
-BFN bint vmapkey_reserved(Val k) {
-    return k.tag == V_STR && strcmp(vstr_c(&k), "$type") == 0;
+BFN_HOT bint vmapkey_reserved(Val k) {
+    return k.tag == V_STR && vstr_len_fast(&k) == 5u && memcmp(vstr_c(&k), "$type", 5u) == 0;
 }
 BFN Val vmapkey_err(void) {
     Vec *e = vvec();
