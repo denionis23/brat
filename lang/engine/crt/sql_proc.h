@@ -1945,8 +1945,12 @@ typedef struct {
 } _BJsonOut;
 
 static void _bjson_put(_BJsonOut *o, const char *s, size_t n) {
-    if (!n) return;
-    if (n > BRAT_MAX_STR - o->len) { free(o->buf); o->buf = NULL; vraise("out of memory"); return; }
+    if (!n || verr_pending()) return;
+    if (n > BRAT_MAX_STR - o->len) {
+        free(o->buf); o->buf = NULL; o->len = 0; o->cap = 0;
+        vraise("out of memory");
+        return;
+    }
     if (o->len + n + 1 > o->cap) {
         size_t need = o->len + n + 1;
         size_t ncap = o->cap * 2;

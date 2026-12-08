@@ -286,8 +286,8 @@ ModuleInterface parse_interface(const fs::path &path) {
         size_t e = raw.find_last_not_of(" \t\r\n");
         std::string text = raw.substr(b, e - b + 1);
         if (text.compare(0, 2, "//") == 0) continue;
-        if (text.rfind("struct ", 0) == 0 || text.rfind("pub struct ", 0) == 0 ||
-            text.rfind("enum ", 0) == 0 || text.rfind("pub enum ", 0) == 0) {
+        if (text.starts_with("struct ") || text.starts_with("pub struct ") ||
+            text.starts_with("enum ") || text.starts_with("pub enum ")) {
             auto brace_delta = [](const std::string &s) -> int {
                 int d = 0;
                 for (size_t k = 0; k < s.size(); k++) {
@@ -875,7 +875,7 @@ struct Mangler {
         if (!params) return;
         for (size_t i = 0; i < params->size() && i < args.size(); i++) {
             const auto &ann = (*params)[i];
-            if (ann && ann->rfind("fn", 0) == 0 && args[i]->k == EK::Str) {
+            if (ann && ann->starts_with("fn") && args[i]->k == EK::Str) {
                 args[i]->a = resolve_call(args[i]->a, cur);
             }
         }
@@ -1016,8 +1016,8 @@ struct Mangler {
         };
         for (const auto &[name, want] : *f.iface) {
             const auto *got = find(name);
-            const bool is_struct = want.second == "@struct" && name.rfind("struct:", 0) == 0;
-            const bool is_enum = want.second == "@enum" && name.rfind("enum:", 0) == 0;
+            const bool is_struct = want.second == "@struct" && name.starts_with("struct:");
+            const bool is_enum = want.second == "@enum" && name.starts_with("enum:");
             const std::string disp = is_struct ? name.substr(7) : (is_enum ? name.substr(5) : name);
             if (!got) {
                 throw ModuleError("The implementation of module `" + where +
@@ -1257,7 +1257,7 @@ static const std::string *prunable_import_fn(const Stmt &s) {
     else if (s.k == SK::Pub && !s.body.empty() && s.body[0] && s.body[0]->k == SK::Fn)
         fn = s.body[0].get();
     if (!fn || fn->fns.empty() || !fn->fns[0].name || fn->fns[0].name->empty()) return nullptr;
-    if (fn->fns[0].name->rfind("__test__", 0) == 0) return nullptr;
+    if (fn->fns[0].name->starts_with("__test__")) return nullptr;
     return &(*fn->fns[0].name);
 }
 

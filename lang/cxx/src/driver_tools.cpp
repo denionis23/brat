@@ -154,7 +154,7 @@ int cmd_check_json(const std::vector<std::string> &files) {
             continue;
         } catch (const std::exception &e) {
             std::string msg = e.what();
-            const char *code = (msg.rfind("cannot read", 0) == 0) ? "P0001" : "B0000";
+            const char *code = (msg.starts_with("cannot read")) ? "P0001" : "B0000";
             emit_load_err(0, code, std::move(msg));
             continue;
         }
@@ -589,7 +589,7 @@ Next:  examples/ has programs to start from, lang/spec/SPEC.md is the law.
             kind = argv[++i];
             continue;
         }
-        if (a.rfind("--kind=", 0) == 0) {
+        if (a.starts_with("--kind=")) {
             kind = a.substr(7);
             continue;
         }
@@ -670,8 +670,8 @@ static std::string leading_doc_comment(const std::vector<std::string> &lines, in
     std::vector<std::string> rev;
     for (int idx = one_based_line - 2; idx >= 0; --idx) {
         const std::string raw = trim_type_ann(lines[static_cast<size_t>(idx)]);
-        if (raw.rfind("///", 0) == 0) rev.push_back(trim_type_ann(raw.substr(3)));
-        else if (raw.rfind("//", 0) == 0) rev.push_back(trim_type_ann(raw.substr(2)));
+        if (raw.starts_with("///")) rev.push_back(trim_type_ann(raw.substr(3)));
+        else if (raw.starts_with("//")) rev.push_back(trim_type_ann(raw.substr(2)));
         else break;
     }
     std::reverse(rev.begin(), rev.end());
@@ -704,7 +704,7 @@ static std::vector<std::string> collect_brat_files(const std::vector<std::string
             }
             if (it->is_regular_file(ec) && fn.size() > 5 &&
                 fn.compare(fn.size() - 5, 5, ".brat") == 0 &&
-                (!test_only || fn.rfind("test_", 0) == 0)) {
+                (!test_only || fn.starts_with("test_"))) {
                 found.push_back(it->path().string());
             }
         }
@@ -1084,14 +1084,14 @@ int cmd_test(int argc, char **argv) {
             }
             continue;
         }
-        if (a.rfind("-j", 0) == 0 && a.size() > 2) {
+        if (a.starts_with("-j") && a.size() > 2) {
             if (!parse_jobs(a.substr(2), jobs)) {
                 std::fprintf(stderr, "brat test: invalid job count '%s' (want 1..256)\n", a.c_str());
                 return 2;
             }
             continue;
         }
-        if (a.rfind("--jobs=", 0) == 0) {
+        if (a.starts_with("--jobs=")) {
             if (!parse_jobs(a.substr(7), jobs)) {
                 std::fprintf(stderr, "brat test: invalid job count '%s' (want 1..256)\n", a.c_str());
                 return 2;
@@ -1106,7 +1106,7 @@ int cmd_test(int argc, char **argv) {
             filter = argv[++i];
             continue;
         }
-        if (a.rfind("--filter=", 0) == 0) {
+        if (a.starts_with("--filter=")) {
             filter = a.substr(9);
             continue;
         }
@@ -1222,18 +1222,18 @@ int cmd_emit_c(int argc, char **argv) {
         if (a == "--trace-lines") { trace_lines = true; continue; }
         if (a == "-g" || a == "--debug") { debug_lines = true; continue; }
         if (a == "-o" && i + 1 < argc) { out_path = argv[++i]; continue; }
-        if (a.rfind("-o=", 0) == 0) { out_path = a.substr(3); continue; }
+        if (a.starts_with("-o=")) { out_path = a.substr(3); continue; }
         if (a == "--unsafe-ffi") { unsafe_ffi = true; continue; }
         if (a == "--header" && i + 1 < argc) { ffi_header = argv[++i]; continue; }
-        if (a.rfind("--header=", 0) == 0) { ffi_header = a.substr(9); continue; }
+        if (a.starts_with("--header=")) { ffi_header = a.substr(9); continue; }
         if (a == "--object" && i + 1 < argc) { ffi_objects.push_back(argv[++i]); continue; }
-        if (a.rfind("--object=", 0) == 0) { ffi_objects.push_back(a.substr(9)); continue; }
+        if (a.starts_with("--object=")) { ffi_objects.push_back(a.substr(9)); continue; }
         if (a == "-O0") { opt = 0; continue; }
         if (a == "-O1") { opt = 1; continue; }
         if (a == "-O2") { opt = 2; continue; }
         if (a == "--target" && i + 1 < argc) { target = argv[++i]; continue; }
-        if (a.rfind("--target=", 0) == 0) { target = a.substr(9); continue; }
-        if (a == "--mem" || a.rfind("--mem=", 0) == 0) {
+        if (a.starts_with("--target=")) { target = a.substr(9); continue; }
+        if (a == "--mem" || a.starts_with("--mem=")) {
             const std::string val = (a == "--mem")
                                         ? ((i + 1 < argc) ? std::string(argv[++i]) : std::string())
                                         : a.substr(6);
@@ -1596,7 +1596,7 @@ int cmd_dist(int argc, char **argv) {
             out_arg = argv[++i];
         } else if (arg == "--target" && i + 1 < argc) {
             target_arg = argv[++i];
-        } else if (arg.rfind("--target=", 0) == 0) {
+        } else if (arg.starts_with("--target=")) {
             target_arg = arg.substr(9);
         } else if (arg == "--static") {
             static_value = true;
@@ -1611,11 +1611,11 @@ int cmd_dist(int argc, char **argv) {
             static_set = true;
         } else if (arg == "--header" && i + 1 < argc) {
             ffi_header = argv[++i];
-        } else if (arg.rfind("--header=", 0) == 0) {
+        } else if (arg.starts_with("--header=")) {
             ffi_header = arg.substr(9);
         } else if (arg == "--object" && i + 1 < argc) {
             ffi_objects.push_back(argv[++i]);
-        } else if (arg.rfind("--object=", 0) == 0) {
+        } else if (arg.starts_with("--object=")) {
             ffi_objects.push_back(arg.substr(9));
         } else if (!arg.empty() && arg[0] == '-') {
             std::fprintf(stderr, "brat dist: unknown option %s\n", arg.c_str());
@@ -1631,7 +1631,7 @@ int cmd_dist(int argc, char **argv) {
     }
     if (!static_set) static_value = true;
     if (target_arg.empty() && std::any_of(argv + 2, argv + argc, [](const char *arg) {
-            return std::string(arg).rfind("--target=", 0) == 0;
+            return std::string(arg).starts_with("--target=");
         })) {
         std::fprintf(stderr, "brat dist: --target needs a triple\n");
         return 2;

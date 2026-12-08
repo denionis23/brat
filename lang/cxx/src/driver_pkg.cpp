@@ -461,7 +461,7 @@ static bool verify_archive_c_sources(const std::string &archive,
     BuildStage stage(stage_path);
     const std::string prefix = archive + "/";
     for (const auto &[rel, bytes] : archive_data) {
-        if (rel.rfind(prefix, 0) != 0) {
+        if (!rel.starts_with(prefix)) {
             error = "unsafe archive path " + rel;
             return false;
         }
@@ -545,9 +545,9 @@ static bool verify_archive_c_sources(const std::string &archive,
         error = "no C compiler found (set BRAT_CC)";
         return false;
     }
-    zig = std::filesystem::path(cc_parts[0]).filename().string().rfind("zig", 0) == 0 &&
+    zig = std::filesystem::path(cc_parts[0]).filename().string().starts_with("zig") &&
           !(cc_parts.size() >= 2 && cc_parts[1] == "cc");
-    const bool zig_any = std::filesystem::path(cc_parts[0]).filename().string().rfind("zig", 0) == 0;
+    const bool zig_any = std::filesystem::path(cc_parts[0]).filename().string().starts_with("zig");
     if (!target.empty() && !zig_any) {
         error = "--target needs zig cc";
         return false;
@@ -555,7 +555,7 @@ static bool verify_archive_c_sources(const std::string &archive,
     std::vector<std::string> built_objs;
     size_t cs_idx = 0;
     for (const std::string &c_source : c_sources) {
-        if (c_source.rfind(prefix, 0) != 0) {
+        if (!c_source.starts_with(prefix)) {
             error = "unsafe c_source path " + c_source;
             return false;
         }
@@ -691,7 +691,7 @@ static bool native_verify_c_sources(const json_wire::JsonTape &tape, uint32_t it
                     return false;
                 }
                 std::string rel(mt.str_view(n));
-                if (rel.rfind(prefix, 0) == 0) rel.erase(0, prefix.size());
+                if (rel.starts_with(prefix)) rel.erase(0, prefix.size());
                 const std::string full = prefix + rel;
                 if (rel.size() < 3 || !rel.ends_with(".c") || !data.contains(full) ||
                     !pkg_archive::valid_archive_relpath(full, archive)) {
@@ -2130,7 +2130,7 @@ static int native_pkg_add_url(const std::string &url, const std::string &target)
 }
 
 static int native_pkg_add(const std::string &spec, const std::string &target) {
-    if (spec.rfind("github.com/", 0) == 0)
+    if (spec.starts_with("github.com/"))
         return native_pkg_add_archive(spec, false, target);
     if (spec.find("://") != std::string::npos)
         return native_pkg_add_url(spec, target);
@@ -2676,7 +2676,7 @@ static bool parse_pkg_target_args(int argc, char **argv, int start,
         if (arg == "--target") {
             if (i + 1 >= argc || !safe_triple(argv[i + 1])) return false;
             target_out = argv[++i];
-        } else if (arg.rfind("--target=", 0) == 0) {
+        } else if (arg.starts_with("--target=")) {
             const std::string val = arg.substr(9);
             if (!safe_triple(val)) return false;
             target_out = val;

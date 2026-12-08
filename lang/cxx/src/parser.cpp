@@ -81,7 +81,7 @@ std::optional<std::string> canon_scalar(const std::string &ann) {
     for (;;) {
         bool stripped = false;
         for (const std::string qualifier : {"const", "volatile", "restrict"}) {
-            if (core.rfind(qualifier, 0) == 0 && core.size() > qualifier.size()) {
+            if (core.starts_with(qualifier) && core.size() > qualifier.size()) {
                 core = core.substr(qualifier.size());
                 stripped = true;
                 break;
@@ -103,28 +103,10 @@ std::optional<size_t> matching_delim(const std::string &text, size_t open_at, ch
     return std::nullopt;
 }
 
-std::vector<std::string> split_type_list(const std::string &text) {
-    std::vector<std::string> parts;
-    size_t start = 0;
-    int depth = 0;
-    for (size_t i = 0; i < text.size(); i++) {
-        if (text[i] == '(' || text[i] == '[') depth++;
-        else if (text[i] == ')' || text[i] == ']') depth--;
-        else if (text[i] == ',' && depth == 0) {
-            std::string part = trim_type_ann(text.substr(start, i - start));
-            if (!part.empty()) parts.push_back(part);
-            start = i + 1;
-        }
-    }
-    std::string tail = trim_type_ann(text.substr(start));
-    if (!tail.empty()) parts.push_back(tail);
-    return parts;
-}
-
 std::string canon_type(const std::string &ann) {
     if (auto scalar = canon_scalar(ann)) return *scalar;
     if (ann == "constchar*" || ann == "charconst*" || ann == "constchar*const") return "str";
-    if (ann.rfind("ptr[", 0) == 0) {
+    if (ann.starts_with("ptr[")) {
         auto close = matching_delim(ann, 3, '[', ']');
         if (close && *close + 1 == ann.size())
             return "ptr[" + canon_type(trim_type_ann(ann.substr(4, *close - 4))) + "]";
@@ -142,7 +124,7 @@ std::string canon_type(const std::string &ann) {
             out += ")";
             std::string tail = trim_type_ann(ann.substr(*close + 1));
             if (tail.empty()) return out;
-            if (tail.rfind("->", 0) == 0) return out + "->" + canon_type(trim_type_ann(tail.substr(2)));
+            if (tail.starts_with("->")) return out + "->" + canon_type(trim_type_ann(tail.substr(2)));
         }
     }
     size_t bracket = ann.rfind('[');
@@ -1259,7 +1241,7 @@ private:
 
     static bool points_at_memory(const std::string &ann) {
         if (ann.empty()) return false;
-        if (ann.rfind("ptr", 0) == 0 || ann.rfind("str", 0) == 0) return true;
+        if (ann.starts_with("ptr") || ann.starts_with("str")) return true;
         return ann.back() == ']';
     }
 
@@ -1317,7 +1299,7 @@ private:
         }
         if (std::count(out.begin(), out.end(), std::string("pure"))) {
             for (const auto &eff : out)
-                if (eff.rfind("writes:", 0) == 0)
+                if (eff.starts_with("writes:"))
                     fail("`pure` contradicts `" + effect_text(eff) + "` on " + name);
             bool has_move_param = false;
             for (const auto &p : params)
@@ -1326,7 +1308,7 @@ private:
             if (checked) fail("`pure` contradicts `errno` on " + name);
         }
         for (const auto &eff : out) {
-            if (eff.rfind("borrows:", 0) == 0) {
+            if (eff.starts_with("borrows:")) {
                 const std::string bp = eff.substr(8);
                 if (owned) fail("`" + effect_text(eff) + "` contradicts `-> move` on " + name);
                 if (!ret || !points_at_memory(*ret))
@@ -1339,7 +1321,7 @@ private:
             }
         }
         for (const auto &eff : out)
-            if (eff.rfind("reads:", 0) == 0)
+            if (eff.starts_with("reads:"))
                 if (std::count(out.begin(), out.end(), "writes:" + eff.substr(6)))
                     fail("`" + name + "` both reads and writes `" + eff.substr(6) + "`");
         for (const auto &eff : out)

@@ -1453,6 +1453,8 @@ static int _vcheck_meth_arity(const char *meth, bint got) {
         {"vals", 0, 0}, {"get_or", 2, 2}, {"copy", 0, 0}, {"chars", 0, 0},
         {"unwrap", 0, 0}, {"unwrap_or", 1, 1}, {"is_ok", 0, 0}, {"is_err", 0, 0},
         {"is_some", 0, 0}, {"is_none", 0, 0},
+        {"swap", 2, 2}, {"any", 1, 1}, {"all", 1, 1}, {"find", 1, 1},
+        {"fold", 2, 2}, {"sort_by", 1, 1},
         {"send", 1, 1}, {"recv", 0, 0}, {"close", 0, 0}, {0, 0, 0}
     };
     for (int i = 0; tab[i].m; i++) {

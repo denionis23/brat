@@ -311,7 +311,7 @@ std::pair<std::string, std::vector<std::string>> emit_brat_bindings(
         std::string mjoined;
         for (size_t i = 0; i < members.size(); ++i) {
             auto &mty = members[i].second;
-            if (mty.size() > 5 && mty.rfind("ptr[", 0) == 0 && mty.back() == ']') {
+            if (mty.size() > 5 && mty.starts_with("ptr[") && mty.back() == ']') {
                 std::string inner = mty.substr(4, mty.size() - 5);
                 if (!used.count(inner) && !kPrimPtr.count(inner)) mty = "ptr";
             }
@@ -708,7 +708,7 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
         std::vector<std::string> out;
         for (auto it = lines.rbegin(); it != lines.rend(); ++it) {
             std::string st = trim_s(*it);
-            if (st.rfind("#[", 0) == 0) out.push_back(st);
+            if (st.starts_with("#[")) out.push_back(st);
             else if (out.empty() && (st == "pub" || st == "unsafe" || st == "pub(crate)" || st == "pub(super)" ||
                                      st.empty() || st.rfind("pub(", 0) == 0)) continue;
             else break;
@@ -756,8 +756,8 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
             base.erase(p, 6);
         }
         base = trim_s(base);
-        if (base == "&str" || base == "&mut str" || base.rfind("&[", 0) == 0 || base.rfind("&mut [", 0) == 0 ||
-            base == "*str" || base == "*mut str" || base.rfind("*[", 0) == 0 || base.rfind("*mut [", 0) == 0 ||
+        if (base == "&str" || base == "&mut str" || base.starts_with("&[") || base.starts_with("&mut [") ||
+            base == "*str" || base == "*mut str" || base.starts_with("*[") || base.starts_with("*mut [") ||
             base.find("dyn ") != std::string::npos)
             return {"ptr", false};
         if (!base.empty() && base[0] == '[') return {"ptr", false};
@@ -813,7 +813,7 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
         while (std::getline(bss, part, ',')) {
             std::string pt = trim_s(part);
             if (pt.empty() || pt.find("fn ") != std::string::npos) continue;
-            if (pt.rfind("pub ", 0) == 0) pt = trim_s(std::string_view(pt).substr(4));
+            if (pt.starts_with("pub ")) pt = trim_s(std::string_view(pt).substr(4));
             size_t col = pt.find(':');
             if (col == std::string::npos) continue;
             std::string fnm = trim_s(std::string_view(pt).substr(0, col));
@@ -988,7 +988,7 @@ std::string bindgen_rust_source(std::string_view raw_src, std::string_view path,
                     ok = false;
                     break;
                 }
-                if (pt.rfind("mut ", 0) == 0) pt = trim_s(std::string_view(pt).substr(4));
+                if (pt.starts_with("mut ")) pt = trim_s(std::string_view(pt).substr(4));
                 size_t col = pt.find(':');
                 std::string pnm = (col == std::string::npos) ? ("a" + std::to_string(idx)) : trim_s(std::string_view(pt).substr(0, col));
                 if (!bindgen_name_ok(pnm)) pnm = "a" + std::to_string(idx);

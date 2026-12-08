@@ -3,6 +3,7 @@
 #include <cstddef>
 #include <string>
 #include <string_view>
+#include <vector>
 
 inline constexpr char kCutShortString[] =
     R"BRAT(string literal looks cut short: a `{...}` placeholder stops at a bare `"`, so `"{e[\"hits\"]}"` is not the placeholder it looks like (help: `"{e.hits}"`, or `let hits = e["hits"]` then `"{hits}"`; a quote inside a call is fine: `"{m.get(\"hits\")}"`))BRAT";
@@ -122,4 +123,22 @@ inline constexpr bool is_scalar_only_builtin(std::string_view n) {
            n == "sbuf_len" || n == "slice_len" ||
            n == "time_ms" || n == "mono_ns" || n == "errno" || n == "i64" || n == "f64" ||
            n == "ord";
+}
+
+inline std::vector<std::string> split_type_list(std::string_view text) {
+    std::vector<std::string> parts;
+    size_t start = 0;
+    int depth = 0;
+    for (size_t i = 0; i < text.size(); ++i) {
+        if (text[i] == '(' || text[i] == '[') ++depth;
+        else if (text[i] == ')' || text[i] == ']') --depth;
+        else if (text[i] == ',' && depth == 0) {
+            const std::string_view part = trim_sv(text.substr(start, i - start));
+            if (!part.empty()) parts.emplace_back(part);
+            start = i + 1;
+        }
+    }
+    const std::string_view tail = trim_sv(text.substr(start));
+    if (!tail.empty()) parts.emplace_back(tail);
+    return parts;
 }

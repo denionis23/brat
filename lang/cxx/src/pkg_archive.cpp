@@ -30,7 +30,7 @@
 namespace pkg_archive {
 bool is_win_device(std::string_view low) {
     if (low == "con" || low == "prn" || low == "aux" || low == "nul") return true;
-    return low.size() == 4 && (low.rfind("com", 0) == 0 || low.rfind("lpt", 0) == 0) &&
+    return low.size() == 4 && (low.starts_with("com") || low.starts_with("lpt")) &&
            low[3] >= '1' && low[3] <= '9';
 }
 
@@ -284,7 +284,7 @@ bool find_c_compiler(std::vector<std::string> &cc_out, bool &is_zig, std::string
             error = "empty BRAT_CC";
             return false;
         }
-        is_zig = std::filesystem::path(cc_out[0]).filename().string().rfind("zig", 0) == 0 &&
+        is_zig = std::filesystem::path(cc_out[0]).filename().string().starts_with("zig") &&
                  !(cc_out.size() >= 2 && cc_out[1] == "cc");
         return true;
     }
@@ -427,7 +427,7 @@ bool parse_archive_manifest(std::string_view raw_bytes,
                 return false;
             }
             std::string norm_cs(tape.str_view(cs));
-            if (norm_cs.rfind(prefix, 0) == 0) norm_cs.erase(0, prefix.size());
+            if (norm_cs.starts_with(prefix)) norm_cs.erase(0, prefix.size());
             const std::string full_rel = prefix + norm_cs;
             if (norm_cs.size() < 3 || norm_cs.substr(norm_cs.size() - 2) != ".c" ||
                 !valid_archive_relpath(full_rel, pkg_name)) {
@@ -540,9 +540,9 @@ bool verify_extracted_bratbinds(const std::map<std::string, std::string> &extrac
                 return false;
             }
         } else if (target.empty() || is_zig ||
-                   (!cc_cmd.empty() && std::filesystem::path(cc_cmd[0]).filename().string().rfind("zig", 0) == 0)) {
+                   (!cc_cmd.empty() && std::filesystem::path(cc_cmd[0]).filename().string().starts_with("zig"))) {
             const bool zig_any = !cc_cmd.empty() &&
-                                 std::filesystem::path(cc_cmd[0]).filename().string().rfind("zig", 0) == 0;
+                                 std::filesystem::path(cc_cmd[0]).filename().string().starts_with("zig");
             const std::filesystem::path pkg_td = td.path / pkg_name;
             std::error_code ec;
             std::filesystem::create_directories(pkg_td, ec);
@@ -629,7 +629,7 @@ bool archive_spec_info(std::string_view spec,
                        bool &is_local,
                        std::string &error) {
     ref.clear();
-    if (spec.rfind("github.com/", 0) == 0) {
+    if (spec.starts_with("github.com/")) {
         is_local = false;
         return expand_github_spec(spec, pkg_name, url, ref, error);
     }
@@ -697,7 +697,7 @@ bool expand_github_spec(std::string_view spec,
                         std::string &url,
                         std::string &ref,
                         std::string &error) {
-    if (spec.rfind("github.com/", 0) != 0) {
+    if (!spec.starts_with("github.com/")) {
         error = "not a github.com spec";
         return false;
     }

@@ -259,14 +259,14 @@ bool elem_copy(const State &st, const Expr *base) {
 
 std::optional<std::string> moved_below(const State &st, const std::string &p) {
     for (const auto &kv : st.caps)
-        if (kv.first.rfind(p + ".", 0) == 0 && kv.second == kMoved) return kv.first;
+        if (kv.first.starts_with(p + ".") && kv.second == kMoved) return kv.first;
     return std::nullopt;
 }
 
 std::vector<std::string> relatives(const State &st, const std::string &p) {
     std::vector<std::string> out = prefixes_of(p);
     for (const auto &kv : st.caps)
-        if (kv.first.rfind(p + ".", 0) == 0) out.push_back(kv.first);
+        if (kv.first.starts_with(p + ".")) out.push_back(kv.first);
     return out;
 }
 
@@ -493,9 +493,9 @@ struct Walk {
         }
         if (e->k == EK::Idx && !e->kids.empty()) {
             std::string a = infer_ann(st, e->kids[0].get());
-            if (a.size() > 5 && a.rfind("vec[", 0) == 0 && a.back() == ']') {
+            if (a.size() > 5 && a.starts_with("vec[") && a.back() == ']') {
                 a = a.substr(4, a.size() - 5);
-            } else if (a.rfind("map[", 0) == 0 && a.back() == ']') {
+            } else if (a.starts_with("map[") && a.back() == ']') {
                 std::string inner = a.substr(4, a.size() - 5);
                 size_t comma = std::string::npos;
                 int depth = 0;

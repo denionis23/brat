@@ -310,30 +310,6 @@ static int cb_arity(const std::string &ann) {
     return parsed ? static_cast<int>(parsed->first.size()) : 0;
 }
 
-static std::vector<std::string> split_type_list(const std::string &text) {
-        std::vector<std::string> parts;
-        size_t start = 0;
-        int depth = 0;
-        for (size_t i = 0; i < text.size(); i++) {
-            if (text[i] == '(' || text[i] == '[') {
-                depth++;
-            } else if (text[i] == ')' || text[i] == ']') {
-                depth--;
-            } else if (text[i] == ',' && depth == 0) {
-                std::string part = text.substr(start, i - start);
-                auto first = part.find_first_not_of(" \t\r\n");
-                auto last = part.find_last_not_of(" \t\r\n");
-                if (first != std::string::npos) parts.push_back(part.substr(first, last - first + 1));
-                start = i + 1;
-            }
-        }
-        std::string part = text.substr(start);
-        auto first = part.find_first_not_of(" \t\r\n");
-        auto last = part.find_last_not_of(" \t\r\n");
-        if (first != std::string::npos) parts.push_back(part.substr(first, last - first + 1));
-        return parts;
-    }
-
 std::string normalize_abi_type(const std::optional<std::string> &text) {
         if (!text) return "none";
         std::string out;
@@ -345,7 +321,7 @@ std::string normalize_abi_type(const std::optional<std::string> &text) {
 
 std::optional<std::pair<std::vector<std::string>, std::string>>
 callback_signature(const std::string &text) {
-        if (text.rfind("fn", 0) != 0) return std::nullopt;
+        if (!text.starts_with("fn")) return std::nullopt;
         size_t start = text.find('(');
         if (start == std::string::npos) return std::nullopt;
         int depth = 0;
@@ -363,7 +339,7 @@ callback_signature(const std::string &text) {
         if (first == std::string::npos) return std::make_pair(split_type_list(text.substr(start + 1, end - start - 1)),
                                                                std::string("none"));
         suffix = suffix.substr(first);
-        if (suffix.rfind("->", 0) != 0) return std::nullopt;
+        if (!suffix.starts_with("->")) return std::nullopt;
         suffix.erase(0, 2);
         auto ret_first = suffix.find_first_not_of(" \t\r\n");
         if (ret_first == std::string::npos) return std::nullopt;
@@ -376,39 +352,39 @@ using TyVars = std::vector<std::string>;
 
 static Ty ann_type(const std::string &a, const TyVars &tv = {}) {
     if (std::ranges::find(tv, a) != tv.end()) return Ty::var(a);
-    if (a.rfind("fn", 0) == 0) return Ty::cb(cb_arity(a), a);
+    if (a.starts_with("fn")) return Ty::cb(cb_arity(a), a);
     if (a == "i8" || a == "u8" || a == "i16" || a == "u16" || a == "i32" || a == "u32" ||
         a == "i64" || a == "u64" || a == "usize" || a == "isize")
         return Ty::of(Ty::Int);
     if (a == "f64" || a == "f32") return Ty::of(Ty::Float);
     if (a == "bool") return Ty::of(Ty::Bool);
     if (a == "str") return Ty::of(Ty::Str);
-    if (a.rfind("ptr[", 0) == 0 && a.back() == ']') {
+    if (a.starts_with("ptr[") && a.back() == ']') {
         return Ty::wrap(Ty::Ptr, word_type(a.substr(4, a.size() - 5)));
     }
     if (a == "ptr") return Ty::of(Ty::Int);
-    if (a.rfind("slice[", 0) == 0 && a.back() == ']') {
+    if (a.starts_with("slice[") && a.back() == ']') {
         return Ty::wrap(Ty::Slice, word_type(a.substr(6, a.size() - 7)));
     }
     if (a == "slice") return Ty::wrap(Ty::Slice, Ty::dyn());
-    if (a.rfind("vec[", 0) == 0 && a.back() == ']') {
+    if (a.starts_with("vec[") && a.back() == ']') {
         std::string inner = a.substr(4, a.size() - 5);
         return Ty::wrap(Ty::Vec, inner.empty() ? Ty::dyn() : ann_type(inner, tv));
     }
     if (a == "vec") return Ty::wrap(Ty::Vec, Ty::dyn());
     if (a == "Option") return Ty::option(Ty::dyn());
-    if (a.rfind("Option[", 0) == 0 && a.back() == ']') {
+    if (a.starts_with("Option[") && a.back() == ']') {
         std::string inner = a.substr(7, a.size() - 8);
         return Ty::option(inner.empty() ? Ty::dyn() : ann_type(inner, tv));
     }
     if (a == "Result") return Ty::result(Ty::dyn(), Ty::dyn());
-    if (a.rfind("Result[", 0) == 0 && a.back() == ']') {
+    if (a.starts_with("Result[") && a.back() == ']') {
         auto parts = split_type_list(a.substr(7, a.size() - 8));
         Ty ok = parts.size() >= 1 ? ann_type(parts[0], tv) : Ty::dyn();
         Ty err = parts.size() >= 2 ? ann_type(parts[1], tv) : Ty::dyn();
         return Ty::result(std::move(ok), std::move(err));
     }
-    if (a == "map" || a.rfind("map[", 0) == 0) return Ty::of(Ty::Map);
+    if (a == "map" || a.starts_with("map[")) return Ty::of(Ty::Map);
     if (auto lb = a.find('['); lb != std::string::npos && !a.empty() && a.back() == ']') {
         std::string elem = a.substr(0, lb);
         std::string cnt = a.substr(lb + 1, a.size() - lb - 2);
@@ -1183,11 +1159,11 @@ struct FnTyper {
 
     void note(const std::string &msg) {
         if (silent) return;
-        if (arena_only && msg.rfind("arena: ", 0) != 0) return;
-        if (arity_and_arena && msg.rfind("arena: ", 0) != 0 &&
-            msg.rfind("non-exhaustive match:", 0) != 0 &&
-            msg.rfind("variant `", 0) != 0 &&
-            !(msg.rfind("method `", 0) == 0 && msg.find(" wants ") != std::string::npos &&
+        if (arena_only && !msg.starts_with("arena: ")) return;
+        if (arity_and_arena && !msg.starts_with("arena: ") &&
+            !msg.starts_with("non-exhaustive match:") &&
+            !msg.starts_with("variant `") &&
+            !(msg.starts_with("method `") && msg.find(" wants ") != std::string::npos &&
               msg.find(" args") != std::string::npos)) return;
         errs.push_back(TypeErr{line, msg});
     }
@@ -1615,7 +1591,7 @@ struct FnTyper {
 
     static bool body_assigns(const std::vector<StmtP> &stmts, const std::string &var);
     static bool stmt_assigns(const Stmt &s, const std::string &var) {
-        if (s.k == SK::Set && (s.a == var || s.a.rfind(var + ".", 0) == 0)) return true;
+        if (s.k == SK::Set && (s.a == var || s.a.starts_with(var + "."))) return true;
         if (body_assigns(s.body, var) || body_assigns(s.body2, var)) return true;
         if (s.els && stmt_assigns(*s.els, var)) return true;
         return false;
@@ -2135,7 +2111,7 @@ Ty FnTyper::expr(const Expr &e) {
                 }
                 bool prev = amp_ok;
                 amp_ok = f.extern_fn && !f.param_anns.empty() && i < f.param_anns.size()
-                         && f.param_anns[i] && f.param_anns[i]->rfind("ptr", 0) == 0;
+                         && f.param_anns[i] && f.param_anns[i]->starts_with("ptr");
                 Ty gt = expr(*args[i]);
                 amp_ok = prev;
                 bind_tyvars(pt, gt, tvars);
@@ -3226,7 +3202,7 @@ std::vector<TypeErr> type_check(const std::vector<StmtP> &prog, const Sigs &extr
         structs.erase(eit);
     }
     for (auto it = structs.begin(); it != structs.end();) {
-        if (it->first.rfind("__enum_var__:", 0) == 0) {
+        if (it->first.starts_with("__enum_var__:")) {
             const std::string rest = it->first.substr(13);
             size_t c1 = rest.find(':');
             size_t c2 = c1 == std::string::npos ? std::string::npos : rest.find(':', c1 + 1);
@@ -3307,7 +3283,7 @@ std::vector<TypeErr> type_check(const std::vector<StmtP> &prog, const Sigs &extr
     try_stmts(prog, false, in_try);
     g_caught = {in_try.begin(), in_try.end()};
     for (auto &[fname, f] : sigs) {
-        if (f.is_ctor && fname.rfind("__static__.", 0) != 0) continue;
+        if (f.is_ctor && !fname.starts_with("__static__.")) continue;
         for (size_t k = 0; k < f.params.size() && k < f.param_anns.size(); k++) {
             if (f.param_anns[k]) f.params[k] = ann_type(*f.param_anns[k], f.tparams);
         }

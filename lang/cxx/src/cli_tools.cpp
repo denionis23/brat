@@ -286,7 +286,7 @@ std::vector<ApiModule> collect_api(ModuleSet &set) {
         module.file = file.path;
         const std::string prefix = *file.ns + "__";
         for (const auto &[original, full] : file.functions) {
-            if (!file.pub.count(original) || full.rfind(prefix, 0) != 0) continue;
+            if (!file.pub.count(original) || !full.starts_with(prefix)) continue;
             auto definition = definitions.find(full);
             if (definition == definitions.end()) continue;
             ExportedFn entry;
@@ -393,7 +393,7 @@ struct ApiChange {
 
 std::string interface_signature(const std::string &name,
                                const std::pair<std::vector<std::string>, std::string> &sig) {
-    if (sig.second == "@struct" && name.rfind("struct:", 0) == 0) {
+    if (sig.second == "@struct" && name.starts_with("struct:")) {
         std::ostringstream out;
         out << "struct " << name.substr(7) << " { ";
         for (size_t i = 0; i < sig.first.size(); ++i) {
@@ -403,7 +403,7 @@ std::string interface_signature(const std::string &name,
         out << " }";
         return out.str();
     }
-    if (sig.second == "@enum" && name.rfind("enum:", 0) == 0) {
+    if (sig.second == "@enum" && name.starts_with("enum:")) {
         std::ostringstream out;
         out << "enum " << name.substr(5) << " { ";
         for (size_t i = 0; i < sig.first.size(); ++i) {
@@ -511,7 +511,7 @@ std::string load_error_message(const std::string &path, const std::exception &er
         if (parse->line > 0) message += " at line " + std::to_string(parse->line);
         return message;
     }
-    if (std::string_view(error.what()).rfind("cannot read ", 0) == 0) return error.what();
+    if (std::string_view(error.what()).starts_with("cannot read ")) return error.what();
     return std::string("RuntimeError: ") + error.what();
 }
 
@@ -547,7 +547,7 @@ int cmd_deps(int argc, char **argv) {
             ++i;
             continue;
         }
-        if (arg.rfind("--target=", 0) == 0) continue;
+        if (arg.starts_with("--target=")) continue;
         if (arg == "--help" || arg == "-h") {
             std::fputs("usage: brat deps FILE [--json|--dot] [-o OUT]\n", stdout);
             return 0;

@@ -474,7 +474,7 @@ static ToolResult invoke_tool(std::string_view name, const json_wire::JsonTape &
         std::istringstream lines(r.code == 0 ? r.err : std::string());
         std::string line;
         while (std::getline(lines, line)) {
-            if (line.rfind("fn ", 0) == 0 && !current.empty()) {
+            if (line.starts_with("fn ") && !current.empty()) {
                 groups.push_back(std::move(current));
                 current.clear();
             }

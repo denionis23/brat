@@ -57,7 +57,6 @@ constexpr size_t kMaxObjInspectBytes = 512ULL * 1024ULL * 1024ULL;
 constexpr std::string_view kContractMagic = "BRATFFI1 ";
 constexpr std::string_view kContractEnd = "BRATFFI1-END";
 
-static std::string trim_sv(std::string_view s) { return trim_c_ws(s); }
 
 static bool read_file_bytes(const std::string &path,
                             std::string &out,
@@ -310,7 +309,7 @@ bool same_brat_ffi_scalar(std::string_view a, std::string_view b, const TargetMo
 
 static std::string size_note_str(std::string_view t, const TargetModel &tm) {
     auto w = brat_abi_width(t, tm);
-    if (w && t != "str" && t != "ptr" && t.rfind("ptr[", 0) != 0 && t.rfind("fn(", 0) != 0)
+    if (w && t != "str" && t != "ptr" && !t.starts_with("ptr[") && t.rfind("fn(", 0) != 0)
         return std::to_string(*w) + " bytes";
     if (t == "usize" || t == "str" || t == "ptr")
         return std::to_string(tm.ptr) + " bytes";
@@ -351,7 +350,7 @@ static bool same_type_check(std::string_view btype_raw,
                             const CDecl &cdecl,
                             const std::set<std::string> &struct_ok,
                             const TargetModel &tm) {
-    std::string btype = trim_sv(btype_raw);
+    std::string btype = trim_c_ws(btype_raw);
     auto rc = resolve_c_type(&cdecl, ctype_raw, tm);
 
     if (auto barr = parse_array_field_type(btype)) {
@@ -419,8 +418,8 @@ static std::string callback_slot_why(const std::string &slot,
                                      const TargetModel &tm) {
     const bool pointer_slot = btype == "ptr" || !element_of_ptr(btype).empty();
     if (pointer_slot && is_const_pointee(ctype, &cdecl) && resolve_c_type(&cdecl, ctype, tm).kind != "str")
-        return slot + " is `" + btype + "` (writable in BRAT) where C passes `" + trim_sv(ctype) + "` (const)";
-    return slot + ": BRAT has `" + btype + "`, C has `" + trim_sv(ctype) + "`";
+        return slot + " is `" + btype + "` (writable in BRAT) where C passes `" + trim_c_ws(ctype) + "` (const)";
+    return slot + ": BRAT has `" + btype + "`, C has `" + trim_c_ws(ctype) + "`";
 }
 
 static bool same_callback_sig(std::string_view brat_ann,
@@ -436,12 +435,12 @@ static bool same_callback_sig(std::string_view brat_ann,
         return false;
     }
     if (!parse_c_callback(ctype, &cdecl, cret, cparams)) {
-        why_out = "header parameter `" + trim_sv(ctype) + "` is not a C function pointer";
+        why_out = "header parameter `" + trim_c_ws(ctype) + "` is not a C function pointer";
         return false;
     }
     if (bparams.size() != cparams.size()) {
         why_out = "callback arity: BRAT `" + std::string(brat_ann) + "` takes " +
-                  std::to_string(bparams.size()) + " argument(s), C `" + trim_sv(ctype) +
+                  std::to_string(bparams.size()) + " argument(s), C `" + trim_c_ws(ctype) +
                   "` takes " + std::to_string(cparams.size());
         return false;
     }
@@ -539,11 +538,11 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
             if (rc.kind == "array" || barr.has_value()) {
                 if (rc.kind != "array" || !barr.has_value()) {
                     rep.err("extern struct " + sname + "." + bf + ": inline array fields mismatch (`" + bt +
-                            "` in BRAT vs `" + trim_sv(ct) + "` in " + std::string(header_name) + ")");
+                            "` in BRAT vs `" + trim_c_ws(ct) + "` in " + std::string(header_name) + ")");
                     bad = true;
                 } else if (!same_type_check(bt, ct, cdecl, brat_struct_names, tm)) {
                     rep.err("extern struct " + sname + "." + bf + ": BRAT declares `" + bt +
-                            "`, " + std::string(header_name) + " has `" + trim_sv(ct) + "`");
+                            "`, " + std::string(header_name) + " has `" + trim_c_ws(ct) + "`");
                     bad = true;
                 }
                 continue;
@@ -562,7 +561,7 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
                 bad = true;
             } else if (!same_type_check(bt, ct, cdecl, brat_struct_names, tm)) {
                 rep.err("extern struct " + sname + "." + bf + ": BRAT declares `" + bt + "` (" +
-                        size_note_str(bt, tm) + "), " + std::string(header_name) + " has `" + trim_sv(ct) + "`");
+                        size_note_str(bt, tm) + "), " + std::string(header_name) + " has `" + trim_c_ws(ct) + "`");
                 bad = true;
             }
         }
@@ -733,20 +732,20 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
 
                 if (rc.kind == "ptr" && base == "str" && !is_const_pointee(ct, &cdecl)) {
                     rep.err("extern fn " + d.name + ": " + where + " is declared `str`, which is read-only, but " +
-                            std::string(header_name) + " has `" + trim_sv(ct) + "`: declare a `ptr` for a buffer C may write");
+                            std::string(header_name) + " has `" + trim_c_ws(ct) + "`: declare a `ptr` for a buffer C may write");
                     fn_bad = true;
                 } else if (is_mut_mode && is_const_pointee(ct, &cdecl)) {
                     rep.err("extern fn " + d.name + ": " + where + " is mutable/`out ptr`, which writes through the pointer, but " +
-                            std::string(header_name) + " has `" + trim_sv(ct) + "`");
+                            std::string(header_name) + " has `" + trim_c_ws(ct) + "`");
                     fn_bad = true;
                 } else if (rc.kind == "str" && base == "ptr" && (elem == "u8" || elem == "i8")) {
                 } else if (base != rc.kind && !(base == "str" && rc.kind == "ptr")) {
                     rep.err("extern fn " + d.name + ": " + where + " is declared `" + bt +
-                            "`, " + std::string(header_name) + " has `" + trim_sv(ct) + "`");
+                            "`, " + std::string(header_name) + " has `" + trim_c_ws(ct) + "`");
                     fn_bad = true;
                 } else if (!elem.empty() && !pointee_ok(elem, rc.extra, brat_struct_names, tm)) {
                     rep.err("extern fn " + d.name + ": " + where + " is declared `" + bt +
-                            "`, " + std::string(header_name) + " has `" + trim_sv(ct) + "`");
+                            "`, " + std::string(header_name) + " has `" + trim_c_ws(ct) + "`");
                     fn_bad = true;
                 } else if (!is_plugin && rc.kind == "ptr" && elem.empty() && is_fixed_scalar(rc.extra)) {
                     rep.err("extern fn " + d.name + ": " + where + " uses erased `ptr`, incompatible with scalar `" +
@@ -791,7 +790,7 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
             auto rrc = resolve_c_type(&cdecl, cfn.ret, tm);
             if (bret == "none") {
                 if (rrc.kind != "none") {
-                    rep.err("extern fn " + d.name + ": BRAT declares no result, " + std::string(header_name) + " returns `" + trim_sv(cfn.ret) + "`");
+                    rep.err("extern fn " + d.name + ": BRAT declares no result, " + std::string(header_name) + " returns `" + trim_c_ws(cfn.ret) + "`");
                     fn_bad = true;
                 }
             } else if (rrc.kind == "none") {
@@ -809,7 +808,7 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
                     ? (bret == "i32" || bret == "u32" || bret == "usize")
                     : (bret == "i64" || bret == "u64" || bret == "usize");
                 if (rrc.kind == "str" && bret != "str" && bret != "ptr" && !ptr_word_int && relem != "u8" && relem != "i8") {
-                    rep.err("extern fn " + d.name + ": BRAT returns `" + bret + "`, " + std::string(header_name) + " returns `" + trim_sv(cfn.ret) + "`");
+                    rep.err("extern fn " + d.name + ": BRAT returns `" + bret + "`, " + std::string(header_name) + " returns `" + trim_c_ws(cfn.ret) + "`");
                     fn_bad = true;
                 } else if (!is_plugin && rrc.kind == "ptr" && bret == "ptr" && is_fixed_scalar(rrc.extra)) {
                     rep.err("extern fn " + d.name + ": BRAT returns erased `ptr`, incompatible with scalar `" + rrc.extra + " *`; use `ptr[T]`");
@@ -818,16 +817,16 @@ static CheckReport check_declarations(const BratFfiSurface &surf,
                     rep.err("extern fn " + d.name + ": BRAT returns erased `ptr` for `" + rrc.extra + " *`; use `ptr[" + rrc.extra + "]`");
                     fn_bad = true;
                 } else if (rrc.kind == "ptr" && relem.empty() && bret != "ptr" && !ptr_word_int) {
-                    rep.err("extern fn " + d.name + ": BRAT returns `" + bret + "`, " + std::string(header_name) + " returns `" + trim_sv(cfn.ret) + "`");
+                    rep.err("extern fn " + d.name + ": BRAT returns `" + bret + "`, " + std::string(header_name) + " returns `" + trim_c_ws(cfn.ret) + "`");
                     fn_bad = true;
                 } else if (rrc.kind == "ptr" && !relem.empty() && !pointee_ok(relem, rrc.extra, brat_struct_names, tm)) {
-                    rep.err("extern fn " + d.name + ": BRAT returns `" + bret + "`, " + std::string(header_name) + " returns `" + trim_sv(cfn.ret) + "`");
+                    rep.err("extern fn " + d.name + ": BRAT returns `" + bret + "`, " + std::string(header_name) + " returns `" + trim_c_ws(cfn.ret) + "`");
                     fn_bad = true;
                 }
             } else if (!same_brat_ffi_scalar(bret, rrc.kind, tm)) {
                 rep.err("extern fn " + d.name + ": BRAT returns `" + bret + "` (" + size_note_str(bret, tm) +
                         "), " + std::string(header_name) + " returns `" +
-                        (rrc.kind == "typedef" ? trim_sv(cfn.ret) : rrc.kind) + "` (" + size_note_str(rrc.kind, tm) + ")");
+                        (rrc.kind == "typedef" ? trim_c_ws(cfn.ret) : rrc.kind) + "` (" + size_note_str(rrc.kind, tm) + ")");
                 fn_bad = true;
             }
         }
@@ -1103,7 +1102,7 @@ static CompilerProbeResult compile_probe(const BratFfiSurface &surf,
             if (p == std::string::npos) break;
             out_txt.replace(p, tmp_c.size(), "ffi-probe.c");
         }
-        res.output = trim_sv(out_txt);
+        res.output = trim_c_ws(out_txt);
     }
     std::error_code rm_ec;
     fs::remove(tmp_c, rm_ec);
@@ -1120,7 +1119,7 @@ static DwarfSlot brat_to_expected_dwarf(std::string_view bt,
     if (bt == "none") { s.category = "void"; s.byte_width = 0; return s; }
     if (bt == "f32") { s.category = "float"; s.byte_width = 4; return s; }
     if (bt == "f64") { s.category = "float"; s.byte_width = 8; return s; }
-    if (bt == "ptr" || bt == "str" || bt.rfind("ptr[", 0) == 0) {
+    if (bt == "ptr" || bt == "str" || bt.starts_with("ptr[")) {
         s.category = "pointer";
         s.byte_width = tm.ptr;
         s.name = (bt == "ptr") ? "ptr" : std::string(bt);
@@ -1272,8 +1271,8 @@ static CheckReport verify_object_info_against_surface(const BratFfiSurface &surf
             std::string needle = std::to_string(d.name.size()) + d.name;
             for (const auto &[sym_nm, sym_v] : info.symbols) {
                 if (!sym_v.defined || !sym_v.exported) continue;
-                if ((sym_nm.rfind("_Z", 0) == 0 && sym_nm.find(needle) != std::string::npos) ||
-                    (sym_nm.rfind("?" + d.name + "@", 0) == 0)) {
+                if ((sym_nm.starts_with("_Z") && sym_nm.find(needle) != std::string::npos) ||
+                    (sym_nm.starts_with("?" + d.name + "@"))) {
                     mangled_hint = sym_nm;
                     break;
                 }
@@ -1978,8 +1977,8 @@ static std::optional<bool> run_freestanding_cc_check(const BratFfiSurface &surf,
         std::istringstream hs{std::string(hdr_text)};
         std::string ln;
         while (std::getline(hs, ln)) {
-            std::string t = trim_sv(ln);
-            if (!t.empty() && t[0] == '#' && trim_sv(std::string_view(t).substr(1)).rfind("include", 0) == 0)
+            std::string t = trim_c_ws(ln);
+            if (!t.empty() && t[0] == '#' && trim_c_ws(std::string_view(t).substr(1)).starts_with("include"))
                 continue;
             src << ln << "\n";
         }
@@ -1999,7 +1998,7 @@ static std::optional<bool> run_freestanding_cc_check(const BratFfiSurface &surf,
     if (rc != 0) {
         if (out_txt.find("_Static_assert") == std::string::npos && out_txt.find("static assertion") == std::string::npos)
             return std::nullopt;
-        findings.push_back("  C compiler static_assert failed: " + trim_sv(out_txt));
+        findings.push_back("  C compiler static_assert failed: " + trim_c_ws(out_txt));
         return false;
     }
     return true;
@@ -2109,7 +2108,7 @@ AbiMatrixResult abi_matrix(const std::string &source_path,
         if (r.cc_ok.has_value()) w.boolean(*r.cc_ok); else w.null_val();
         w.key_lit("findings");
         w.begin_arr();
-        for (const auto &ln : r.rep.lines) w.str(trim_sv(ln));
+        for (const auto &ln : r.rep.lines) w.str(trim_c_ws(ln));
         w.end_arr();
         w.key_lit("structs");
         w.begin_obj();
@@ -2146,7 +2145,7 @@ AbiMatrixResult abi_matrix(const std::string &source_path,
         if (r.cc_ok.has_value()) txt << (*r.cc_ok ? " [cc verified]" : " [cc FAILED]");
         else txt << " [cc skipped]";
         txt << "\n";
-        for (const auto &ln : r.rep.lines) txt << "      " << trim_sv(ln) << "\n";
+        for (const auto &ln : r.rep.lines) txt << "      " << trim_c_ws(ln) << "\n";
     }
     for (const auto &[sn, _] : surf.structs) {
         txt << "  struct " << sn << ": ";
@@ -2396,7 +2395,7 @@ int ffi_gate(const std::string &entry_path,
 
     if (header_path.empty()) {
         if (!unsafe_ffi) {
-            std::string cmd_lbl = (who.rfind("brat ", 0) == 0) ? who : ("brat " + who);
+            std::string cmd_lbl = (who.starts_with("brat ")) ? who : ("brat " + who);
             std::fprintf(stderr,
                          "%s: refusing %s: it calls C and no header was given.\n"
                          "  A prototype that disagrees with the library is undefined behaviour, not a\n"
@@ -2473,28 +2472,28 @@ int cmd_ffi(int argc, char **argv) {
         if (a == "--abi-matrix") { abi_mat = true; continue; }
         if (a == "--preprocess") { preprocess = true; continue; }
         if (a == "--emit") { has_emit = true; continue; }
-        if (a.rfind("--emit=", 0) == 0) { has_emit = true; emit_lib = a.substr(7); continue; }
+        if (a.starts_with("--emit=")) { has_emit = true; emit_lib = a.substr(7); continue; }
         if (a == "--emit-lib" && i + 1 < argc) { has_emit = true; emit_lib = argv[++i]; continue; }
-        if (a.rfind("--emit-lib=", 0) == 0) { has_emit = true; emit_lib = a.substr(11); continue; }
+        if (a.starts_with("--emit-lib=")) { has_emit = true; emit_lib = a.substr(11); continue; }
         if (a == "--emit-bind") {
             has_emit_bind = true;
             if (i + 1 < argc && argv[i + 1][0] != '-' && std::string_view(argv[i + 1]).ends_with(".bratbind"))
                 emit_bind_out = argv[++i];
             continue;
         }
-        if (a.rfind("--emit-bind=", 0) == 0) { has_emit_bind = true; emit_bind_out = a.substr(12); continue; }
+        if (a.starts_with("--emit-bind=")) { has_emit_bind = true; emit_bind_out = a.substr(12); continue; }
         if (a == "--header" && i + 1 < argc) { header = argv[++i]; continue; }
-        if (a.rfind("--header=", 0) == 0) { header = a.substr(9); continue; }
+        if (a.starts_with("--header=")) { header = a.substr(9); continue; }
         if (a == "--object" && i + 1 < argc) { objects.push_back(argv[++i]); continue; }
-        if (a.rfind("--object=", 0) == 0) { objects.push_back(a.substr(9)); continue; }
+        if (a.starts_with("--object=")) { objects.push_back(a.substr(9)); continue; }
         if (a == "--bin" && i + 1 < argc) { bin_path = argv[++i]; continue; }
-        if (a.rfind("--bin=", 0) == 0) { bin_path = a.substr(6); continue; }
+        if (a.starts_with("--bin=")) { bin_path = a.substr(6); continue; }
         if (a == "--target" && i + 1 < argc) { target = argv[++i]; continue; }
-        if (a.rfind("--target=", 0) == 0) { target = a.substr(9); continue; }
+        if (a.starts_with("--target=")) { target = a.substr(9); continue; }
         if (a == "-I" && i + 1 < argc) { inc_dirs.push_back(argv[++i]); continue; }
-        if (a.rfind("-I", 0) == 0 && a.size() > 2) { inc_dirs.push_back(a.substr(2)); continue; }
+        if (a.starts_with("-I") && a.size() > 2) { inc_dirs.push_back(a.substr(2)); continue; }
         if (a == "-D" && i + 1 < argc) { defines.push_back(argv[++i]); continue; }
-        if (a.rfind("-D", 0) == 0 && a.size() > 2) { defines.push_back(a.substr(2)); continue; }
+        if (a.starts_with("-D") && a.size() > 2) { defines.push_back(a.substr(2)); continue; }
         if (a == "--help" || a == "-h") {
             std::fprintf(stdout,
                          "usage: brat ffi <file.brat> [--header <h>] [--object <o>] "
@@ -2723,7 +2722,7 @@ int cmd_ffi(int argc, char **argv) {
         w.end_arr();
         w.key_lit("findings");
         w.begin_arr();
-        for (const auto &ln : total_rep.lines) w.str(trim_sv(ln));
+        for (const auto &ln : total_rep.lines) w.str(trim_c_ws(ln));
         w.end_arr();
         w.key_lit("notes");
         w.begin_arr();
@@ -2787,16 +2786,16 @@ int cmd_bindgen(int argc, char **argv) {
         if (a == "--preprocess") { preprocess = true; continue; }
         if (a == "--header-only") { header_only = true; continue; }
         if (a == "-I" && i + 1 < argc) { inc_dirs.push_back(argv[++i]); continue; }
-        if (a.rfind("-I", 0) == 0 && a.size() > 2) { inc_dirs.push_back(a.substr(2)); continue; }
+        if (a.starts_with("-I") && a.size() > 2) { inc_dirs.push_back(a.substr(2)); continue; }
         if (a == "-D" && i + 1 < argc) { defines.push_back(argv[++i]); continue; }
-        if (a.rfind("-D", 0) == 0 && a.size() > 2) { defines.push_back(a.substr(2)); continue; }
+        if (a.starts_with("-D") && a.size() > 2) { defines.push_back(a.substr(2)); continue; }
         if (a == "--lib" && i + 1 < argc) { lib = argv[++i]; continue; }
-        if (a.rfind("--lib=", 0) == 0) { lib = a.substr(6); continue; }
+        if (a.starts_with("--lib=")) { lib = a.substr(6); continue; }
         if (a == "-o" && i + 1 < argc) { out_path = argv[++i]; continue; }
         if (a == "--target" && i + 1 < argc) { target = argv[++i]; continue; }
-        if (a.rfind("--target=", 0) == 0) { target = a.substr(9); continue; }
+        if (a.starts_with("--target=")) { target = a.substr(9); continue; }
         if (a == "--lang" && i + 1 < argc) { lang = argv[++i]; continue; }
-        if (a.rfind("--lang=", 0) == 0) { lang = a.substr(7); continue; }
+        if (a.starts_with("--lang=")) { lang = a.substr(7); continue; }
         if (a == "--help" || a == "-h") {
             std::fprintf(stdout,
                          "usage: brat bindgen <header.h | lib.rs> [-o out] [--lib NAME] "

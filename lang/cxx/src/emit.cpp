@@ -3095,7 +3095,7 @@ V Emitter::ex_bin(const Expr &e) {
     };
     auto is_lit_ctr = [](const Expr &node, const std::string &val) {
         const auto k = node.k;
-        const bool is_ml = (k == EK::MapLit && val.rfind("_ml", 0) == 0);
+        const bool is_ml = (k == EK::MapLit && val.starts_with("_ml"));
         return (container_tmp(val) || is_ml) &&
                (k == EK::VecLit || k == EK::MapLit || k == EK::StructLit);
     };
@@ -3803,9 +3803,9 @@ std::set<std::string> Emitter::heap_returns_prog() {
     for (const auto &[name, ret] : fn_ret) {
         std::string r = ret.value_or("");
         if (r == "vec" || r == "map" || r == "str" || r == "tag" ||
-            r.rfind("vec[", 0) == 0 || r.rfind("map[", 0) == 0 ||
-            r == "Option" || r.rfind("Option[", 0) == 0 ||
-            r == "Result" || r.rfind("Result[", 0) == 0) {
+            r.starts_with("vec[") || r.starts_with("map[") ||
+            r == "Option" || r.starts_with("Option[") ||
+            r == "Result" || r.starts_with("Result[")) {
             add_fn_names(out_, name);
         } else if ((ret && (structs.count(r) || native_structs.count(r))) ||
                    (!r.empty() && enums.count(r))) {
@@ -5456,7 +5456,7 @@ std::set<std::string> Emitter::compute_ub_vars(const StmtList &body, const std::
             }
             if (s.k == SK::Let || s.k == SK::LetTmp) {
                 if (s.a.find('.') != std::string::npos ||
-                    (s.ann && (s.ann->rfind("ptr[", 0) == 0 || s.ann->rfind("slice[", 0) == 0)))
+                    (s.ann && (s.ann->starts_with("ptr[") || s.ann->starts_with("slice["))))
                     cand.erase(s.a.substr(0, s.a.find('.')));
                 ban_expr(s.e1.get());
             } else if (s.k == SK::Set) {
@@ -5979,16 +5979,16 @@ void Emitter::st(const Stmt &s, const std::string &ind) {
         if (relet.count(name) && own == Own::Copy) own = Own::Owned;
         std::string prel;
         std::string selems;
-        if (s.ann && s.ann->rfind("slice[", 0) == 0 && s.ann->back() == ']')
+        if (s.ann && s.ann->starts_with("slice[") && s.ann->back() == ']')
             selems = s.ann->substr(6, s.ann->size() - 7);
         else
             selems = slice_elem(e);
-        if (s.ann && s.ann->rfind("ptr[", 0) == 0 && s.ann->back() == ']') {
+        if (s.ann && s.ann->starts_with("ptr[") && s.ann->back() == ']') {
             prel = s.ann->substr(4, s.ann->size() - 5);
         } else if (e.k == EK::Call) {
             for (const auto &ex0 : externs) {
                 if (ex0.name != e.a || !ex0.ret) continue;
-                if (ex0.ret->rfind("ptr[", 0) == 0 && ex0.ret->back() == ']')
+                if (ex0.ret->starts_with("ptr[") && ex0.ret->back() == ']')
                     prel = ex0.ret->substr(4, ex0.ret->size() - 5);
                 break;
             }
@@ -6756,7 +6756,7 @@ void Emitter::define_fn(const std::string &cn, const std::vector<Param> &params,
     static const std::set<std::string> scalar_types = {
         "bool", "i8", "u8", "i16", "u16", "i32", "u32", "i64", "u64", "usize", "f32", "f64", "ptr"};
     for (const auto &p : params)
-        if (p.ann && (scalar_types.count(*p.ann) || p.ann->rfind("ptr[", 0) == 0))
+        if (p.ann && (scalar_types.count(*p.ann) || p.ann->starts_with("ptr[")))
             scalar_vars.insert(p.name);
     auto saved_sym = sym;
     auto saved_cap = cap;
@@ -7560,7 +7560,7 @@ bool Emitter::sra_round(const std::string &fn_name, FnDecl &decl) {
         for (const auto &fld : *native_structs.at(st)) {
             sra_names[v][fld.name] = cat("_sra_", id, "_", clean_ident(v), "_", fld.name);
         }
-        if (opt >= 2 && proofs && v.rfind("_sra_", 0) != 0) {
+        if (opt >= 2 && proofs && !v.starts_with("_sra_")) {
             proofs->push_back(ir::Proof{
                 fn_name, cand_line[v],
                 cat("sra: scalarized non-escaping struct `", st, "` local `", v, "` (",
@@ -8080,7 +8080,7 @@ void Emitter::emit_fn_by_key(const std::string &key) {
         return r;
     };
     std::string saved_src_file = cur_src_file;
-    if (key.rfind("fn:", 0) == 0) {
+    if (key.starts_with("fn:")) {
         std::string name = key.substr(3);
         const FnDecl &f = *fns[name].decl;
         cur_src_file = lookup_fn_file(name, &f);
@@ -8094,7 +8094,7 @@ void Emitter::emit_fn_by_key(const std::string &key) {
         ln("", cat("/* fn ", safe_comment(name), " */"));
         define_fn(cfn(key), f.params, view(f.body), nullptr, raw, kind, fname, true,
                   early_ret_ann(f.ret));
-    } else if (key.rfind("meth:", 0) == 0) {
+    } else if (key.starts_with("meth:")) {
         std::string rest = key.substr(5);
         auto dot = rest.rfind('.');
         std::string tname = rest.substr(0, dot), mname = rest.substr(dot + 1);
@@ -8558,7 +8558,7 @@ std::vector<std::string> Emitter::emit_struct_conv(const std::string &sname) {
         if (ft == "str") {
             return cat("if (", src, ".tag != V_STR) { vraise(\"ffi: field ", label, " wants str\"); return _u; } ", dst, " = (_pin ? vstr_pin_ret(", src, ") : vstr_pin(", src, ")); if (verr_pending()) return _u;");
         }
-        if (ft == "ptr" || ft.rfind("ptr[", 0) == 0 || ft.rfind("fn", 0) == 0) {
+        if (ft == "ptr" || ft.starts_with("ptr[") || ft.starts_with("fn")) {
             return cat("if (", src, ".tag != V_INT || ", src, ".as.ival < 0) { vraise(\"ffi: field ", label, " wants ptr\"); return _u; } ", dst, " = (void *)(intptr_t)", src, ".as.ival;");
         }
         if (ft == "f64") {
@@ -8583,7 +8583,7 @@ std::vector<std::string> Emitter::emit_struct_conv(const std::string &sname) {
         const std::string ffn = ffi_c(f);
         const std::string label = sname + "." + f;
         std::string body;
-        if (ft.rfind("ptr[", 0) != 0 && ft.find('[') != std::string::npos && !ft.empty() && ft.back() == ']') {
+        if (!ft.starts_with("ptr[") && ft.find('[') != std::string::npos && !ft.empty() && ft.back() == ']') {
             auto lb = ft.find('[');
             std::string ael = trim_ffi_tok(ft.substr(0, lb));
             int64_t acnt = parse_ffi_arr_dim(ft.substr(lb + 1, ft.size() - lb - 2));
@@ -8609,7 +8609,7 @@ std::vector<std::string> Emitter::emit_struct_conv(const std::string &sname) {
     auto conv_c_to_val = [&](const std::string &ft, const std::string &src) -> std::string {
         if (ft == "bool") return cat("vbool(", src, ")");
         if (ft == "str") return cat("vstr_ffi_field(", src, ")");
-        if (ft == "ptr" || ft.rfind("ptr[", 0) == 0 || ft.rfind("fn", 0) == 0)
+        if (ft == "ptr" || ft.starts_with("ptr[") || ft.starts_with("fn"))
             return cat("vint((int64_t)(intptr_t)", src, ")");
         if (ft == "f64") return cat("vfloat(", src, ")");
         if (ft == "f32") return cat("vfloat((double)", src, ")");
@@ -8620,7 +8620,7 @@ std::vector<std::string> Emitter::emit_struct_conv(const std::string &sname) {
         const std::string &f = sfield.name;
         const std::string ft = sfield.ann.value_or("");
         const std::string fexpr = cat("_r.", ffi_c(f));
-        if (ft.rfind("ptr[", 0) != 0 && ft.find('[') != std::string::npos && !ft.empty() && ft.back() == ']') {
+        if (!ft.starts_with("ptr[") && ft.find('[') != std::string::npos && !ft.empty() && ft.back() == ']') {
             auto lb = ft.find('[');
             std::string ael = trim_ffi_tok(ft.substr(0, lb));
             int64_t acnt = parse_ffi_arr_dim(ft.substr(lb + 1, ft.size() - lb - 2));
@@ -8656,10 +8656,10 @@ void Emitter::emit_forward_decls() {
     for (const auto &[key, code] : cd) {
         ln("", cat("static Val ", cfn(key), "(Map *cap, Vec *args);"));
         const std::vector<Param> *params = nullptr;
-        if (key.rfind("fn:", 0) == 0) {
+        if (key.starts_with("fn:")) {
             auto it = fns.find(key.substr(3));
             if (it != fns.end() && !it->second.ctor && it->second.decl) params = &it->second.decl->params;
-        } else if (key.rfind("meth:", 0) == 0) {
+        } else if (key.starts_with("meth:")) {
             auto it = fns.find(key.substr(5));
             if (it != fns.end() && !it->second.ctor && it->second.decl) params = &it->second.decl->params;
         }
@@ -8752,7 +8752,7 @@ std::string Emitter::emit_program() {
         if (ann.empty() || ann == "none") return attach("void", inner);
         if (structs.count(ann)) return attach(ffi_c(ann), inner);
         if (ann == "ptr") return attach("void *", inner);
-        if (ann.rfind("fn", 0) == 0) {
+        if (ann.starts_with("fn")) {
             auto sig = callback_signature(ann);
             if (!sig) throw std::runtime_error("unsupported FFI callback type `" + ann + "`");
             std::string params;
@@ -8764,9 +8764,9 @@ std::string Emitter::emit_program() {
                 "(*" + inner + ") (" + (params.empty() ? "void" : params) + ")";
             return self(self, sig->second, ptr_decl);
         }
-        if (ann.rfind("ptr[", 0) == 0 && ann.back() == ']') {
+        if (ann.starts_with("ptr[") && ann.back() == ']') {
             std::string elem = ann.substr(4, ann.size() - 5);
-            if (elem.rfind("fn", 0) == 0)
+            if (elem.starts_with("fn"))
                 throw std::runtime_error("pointer to callback is not a supported FFI type");
             return attach(self(self, elem, "") + " *", inner);
         }
@@ -8853,7 +8853,7 @@ std::string Emitter::emit_program() {
             for (const auto &fld : *structs[n]) {
                 if (!fld.ann) continue;
                 std::string bft = *fld.ann;
-                if (bft.rfind("ptr[", 0) != 0) {
+                if (!bft.starts_with("ptr[")) {
                     auto lb = bft.find('[');
                     if (lb != std::string::npos) bft.resize(lb);
                 }
@@ -8873,17 +8873,17 @@ std::string Emitter::emit_program() {
                             t.find("msvc") != std::string::npos ||
                             t.find("mingw") != std::string::npos;
         const bool is_ilp32 = !is_win && (
-            t.rfind("i386", 0) == 0 || t.rfind("i486", 0) == 0 || t.rfind("i586", 0) == 0 ||
-            t.rfind("i686", 0) == 0 || t.rfind("arm", 0) == 0 || t.rfind("armv", 0) == 0 ||
-            t.rfind("thumb", 0) == 0 || t.rfind("wasm32", 0) == 0 || t.rfind("mips", 0) == 0 ||
-            t.rfind("riscv32", 0) == 0 || t.rfind("powerpc-", 0) == 0 ||
-            t.rfind("x86-64-32", 0) == 0 || t.find("-gnux32") != std::string::npos ||
+            t.starts_with("i386") || t.starts_with("i486") || t.starts_with("i586") ||
+            t.starts_with("i686") || t.starts_with("arm") || t.starts_with("armv") ||
+            t.starts_with("thumb") || t.starts_with("wasm32") || t.starts_with("mips") ||
+            t.starts_with("riscv32") || t.starts_with("powerpc-") ||
+            t.starts_with("x86-64-32") || t.find("-gnux32") != std::string::npos ||
             t.find("-x32") != std::string::npos || t.find("ilp32") != std::string::npos);
         if (is_ilp32) {
             ffi_pw = 4;
-            const bool x86_32 = t.rfind("i386", 0) == 0 || t.rfind("i486", 0) == 0 ||
-                                t.rfind("i586", 0) == 0 || t.rfind("i686", 0) == 0 ||
-                                t.rfind("x86-64-32", 0) == 0 ||
+            const bool x86_32 = t.starts_with("i386") || t.starts_with("i486") ||
+                                t.starts_with("i586") || t.starts_with("i686") ||
+                                t.starts_with("x86-64-32") ||
                                 t.find("-x32") != std::string::npos ||
                                 t.find("gnux32") != std::string::npos;
             ffi_a8 = x86_32 ? 4 : 8;
@@ -8896,7 +8896,7 @@ std::string Emitter::emit_program() {
             {"i32", {4, 4}}, {"u32", {4, 4}}, {"f32", {4, 4}},
             {"i64", {8, 8}}, {"u64", {8, 8}}, {"f64", {8, 8}},
         };
-        if (t.rfind("ptr", 0) == 0 || t.rfind("fn", 0) == 0) return std::make_pair(ffi_pw, ffi_pw);
+        if (t.starts_with("ptr") || t.starts_with("fn")) return std::make_pair(ffi_pw, ffi_pw);
         if (t == "usize" || t == "str" || t == "ptr") return std::make_pair(ffi_pw, ffi_pw);
         auto it = shape.find(t);
         if (it == shape.end()) return std::nullopt;
@@ -8923,7 +8923,7 @@ std::string Emitter::emit_program() {
             int size = 0, falign = 1;
             std::string arr_elem;
             int arr_cnt = 0;
-            if (sty.rfind("ptr[", 0) != 0 && !sty.empty() && sty.back() == ']') {
+            if (!sty.starts_with("ptr[") && !sty.empty() && sty.back() == ']') {
                 auto lb = sty.find('[');
                 if (lb != std::string::npos) {
                     std::string cs = sty.substr(lb + 1, sty.size() - lb - 2);
@@ -9014,7 +9014,7 @@ std::string Emitter::emit_program() {
                 m = cat("float ", sfn, ";");
             } else if (sty == "str") {
                 m = cat("const char *", sfn, ";");
-            } else if (sty == "ptr" || sty.rfind("ptr[", 0) == 0 || sty.rfind("fn", 0) == 0) {
+            } else if (sty == "ptr" || sty.starts_with("ptr[") || sty.starts_with("fn")) {
                 m = cat("void *", sfn, ";");
             } else if (sty.find('[') != std::string::npos && !sty.empty() && sty.back() == ']') {
                 auto lb = sty.find('[');
@@ -9105,7 +9105,7 @@ std::string Emitter::emit_program() {
             for (const auto &ef : *e.effects) {
                 if (ef == "pure") has_pure = true;
                 else if (ef == "nothrow") has_nothrow = true;
-                else if (ef.rfind("reads:", 0) == 0) has_reads = true;
+                else if (ef.starts_with("reads:")) has_reads = true;
             }
             if (has_pure) attr = has_reads ? " BRAT_ATTR_PURE" : " BRAT_ATTR_CONST";
             else if (has_nothrow) attr = " BRAT_ATTR_NOTHROW";
@@ -9150,7 +9150,7 @@ std::string Emitter::emit_program() {
                 pushes.push_back(cat("vec_push(_a, vstr_ffi_arg(", arg, "));"));
             } else if (ann && (*ann == "f32" || *ann == "f64")) {
                 pushes.push_back(cat("vec_push(_a, vfloat((double)", arg, "));"));
-            } else if (ann && (ann->rfind("ptr", 0) == 0 || ann->rfind("fn", 0) == 0)) {
+            } else if (ann && (ann->starts_with("ptr") || ann->starts_with("fn"))) {
                 pushes.push_back(cat("vec_push(_a, vint((int64_t)(intptr_t)", arg, "));"));
             } else if (ann) {
                 pushes.push_back(cat("vec_push(_a, vint((int64_t)", arg, "));"));
@@ -9177,7 +9177,7 @@ std::string Emitter::emit_program() {
             ln("  ", "return _r.as.b;");
         } else if (*ret == "str") {
             ln("  ", "const char *_sp = vstr_pin_ret(_r); vrc_dec(_r); vcb_check(vnil()); return _sp;");
-        } else if (ret->rfind("ptr", 0) == 0 || ret->rfind("fn", 0) == 0) {
+        } else if (ret->starts_with("ptr") || ret->starts_with("fn")) {
             ln("  ", cat("return (", ffi_decl_type(*ret), ")(intptr_t)_r.as.ival;"));
         } else if (*ret == "f32" || *ret == "f64") {
             ln("  ", "return _r.as.fval;");
@@ -9246,7 +9246,7 @@ std::string Emitter::emit_program() {
                 cparams.push_back(cat("const char * ", arg));
                 pushes.push_back(cat("vec_push(_a, vstr_ffi_arg(", arg, "));"));
                 abi_ps.push_back("str");
-            } else if (ann && (*ann == "ptr" || ann->rfind("ptr[", 0) == 0)) {
+            } else if (ann && (*ann == "ptr" || ann->starts_with("ptr["))) {
                 cparams.push_back(cat("void * ", arg));
                 pushes.push_back(cat("vec_push(_a, vint((int64_t)", arg, "));"));
                 abi_ps.push_back("ptr");
@@ -9293,7 +9293,7 @@ std::string Emitter::emit_program() {
         } else if (*ret == "str") {
             cret = "const char *";
             abi_ret = "str";
-        } else if (*ret == "ptr" || ret->rfind("ptr[", 0) == 0) {
+        } else if (*ret == "ptr" || ret->starts_with("ptr[")) {
             cret = "void *";
             abi_ret = "ptr";
         } else {
@@ -9330,7 +9330,7 @@ std::string Emitter::emit_program() {
             ln("  ", "const char *_sp = vstr_pin_ret(_r); vrc_dec(_r); vcb_check(vnil()); return _sp;");
         } else if (*ret == "bool") {
             ln("  ", "return _r.as.b;");
-        } else if (*ret == "ptr" || ret->rfind("ptr[", 0) == 0) {
+        } else if (*ret == "ptr" || ret->starts_with("ptr[")) {
             ln("  ", "return (void *)_r.as.ival;");
         } else if (*ret == "f64") {
             ln("  ", "return _r.as.fval;");
@@ -9381,13 +9381,13 @@ std::string Emitter::emit_program() {
         size_t mask_idx = out.size();
         for (size_t i = 0; i < out.size(); i++) {
             const auto &line = out[i];
-            if (mask_idx == out.size() && line.rfind("#define BRAT_CRT_MASK ", 0) == 0) {
+            if (mask_idx == out.size() && line.starts_with("#define BRAT_CRT_MASK ")) {
                 mask_idx = i;
                 continue;
             }
-            if (line.rfind("#line ", 0) == 0 ||
-                line.rfind("/* fn ", 0) == 0 ||
-                line.rfind("/* meth ", 0) == 0)
+            if (line.starts_with("#line ") ||
+                line.starts_with("/* fn ") ||
+                line.starts_with("/* meth "))
                 continue;
             if (line.find("vlib_") != std::string::npos ||
                 line.find("vplugin_") != std::string::npos ||
@@ -9464,7 +9464,7 @@ std::string Emitter::top_fail() {
 std::string Emitter::err_bail() {
     std::string rel;
     for (auto it = call_cleanup.rbegin(); it != call_cleanup.rend(); ++it) {
-        if (it->rfind("@args:", 0) == 0)
+        if (it->starts_with("@args:"))
             rel += cat("vargs_drop(", it->substr(6), "); ");
         else
             rel += cat("vdrop_temp(", *it, "); ");
@@ -9485,7 +9485,7 @@ std::string Emitter::err_check_line(const std::vector<std::string> &drops) {
     }
     for (auto it = call_cleanup.rbegin(); it != call_cleanup.rend(); ++it) {
         if (!seen.insert(*it).second) continue;
-        if (it->rfind("@args:", 0) == 0)
+        if (it->starts_with("@args:"))
             rel += cat("vargs_drop(", it->substr(6), "); ");
         else
             rel += cat("vdrop_temp(", *it, "); ");
@@ -9508,7 +9508,7 @@ std::pair<std::vector<std::string>, std::string> Emitter::out_addr(const Expr &e
     if (!in_out_arg)
         throw EmitError("`&` is an out-parameter: write it where the extern takes a "
                         "`ptr[T]`, as in `fill(&n, 21)`");
-    std::string el = (ann && ann->rfind("ptr[", 0) == 0) ? ann->substr(4, ann->size() - 5) : "";
+    std::string el = (ann && ann->starts_with("ptr[")) ? ann->substr(4, ann->size() - 5) : "";
     int width = el == "bool" || el == "u8" || el == "i8" ? 1
               : el == "u16" || el == "i16" ? 2
               : el == "i32" || el == "u32" || el == "f32" ? 4 : 8;
@@ -9937,7 +9937,7 @@ V Emitter::ex_call(const Expr &e) {
                 ann = x.varargs;
             }
             const Expr &a = *args[i];
-            if (ann && ann->rfind("fn", 0) == 0) {
+            if (ann && ann->starts_with("fn")) {
                 bool sentinel = (a.k == EK::Num && !a.is_float && a.i == 0) ||
                                 (a.k == EK::Un && a.a == "-" && a.kids.size() == 1 &&
                                  a.kids[0] && a.kids[0]->k == EK::Num &&
@@ -9948,10 +9948,10 @@ V Emitter::ex_call(const Expr &e) {
                     continue;
                 }
             }
-            if (ann && !FFI_TYPES.count(*ann) && !structs.count(*ann) && ann->rfind("fn", 0) != 0 &&
-                ann->rfind("ptr[", 0) != 0)
+            if (ann && !FFI_TYPES.count(*ann) && !structs.count(*ann) && !ann->starts_with("fn") &&
+                !ann->starts_with("ptr["))
                 throw EmitError(cat("unsupported FFI argument type `", *ann, "` in extern fn ", name));
-            if (ann && ann->rfind("ptr", 0) == 0 && a.k == EK::Un && a.a == "&") {
+            if (ann && ann->starts_with("ptr") && a.k == EK::Un && a.a == "&") {
                 in_out_arg = true;
                 auto o = out_addr(*a.kids[0], ann ? &*ann : nullptr);
                 in_out_arg = false;
@@ -9996,7 +9996,7 @@ V Emitter::ex_call(const Expr &e) {
                 if (ann && FFI_RANGE.count(*ann)) {
                     const auto &r = FFI_RANGE.at(*ann);
                     ok += cat(" && ", t, ".as.ival >= ", r.first, " && ", t, ".as.ival <= ", r.second);
-                } else if (ann && (*ann == "ptr" || ann->rfind("ptr[", 0) == 0)) {
+                } else if (ann && (*ann == "ptr" || ann->starts_with("ptr["))) {
                     ok += cat(" && ", t, ".as.ival >= 0");
                 }
             }
@@ -10017,9 +10017,9 @@ V Emitter::ex_call(const Expr &e) {
                                      ") : (void *)", t, ".as.ival);"));
                 pa_all.push_back(cat("if (verr_pending()) { ", err_bail(), " }"));
                 cargs += cat(cargs.empty() ? "" : ", ", pv);
-            } else if (ann && ann->rfind("fn", 0) == 0) {
+            } else if (ann && ann->starts_with("fn")) {
                 cargs += cat(cargs.empty() ? "" : ", ", "(void *)(intptr_t)", t, ".as.ival");
-            } else if (ann && (*ann == "ptr" || ann->rfind("ptr[", 0) == 0)) {
+            } else if (ann && (*ann == "ptr" || ann->starts_with("ptr["))) {
                 cargs += cat(cargs.empty() ? "" : ", ", "(void *)", t, ".as.ival");
             } else if (ann && *ann == "f64") {
                 cargs += cat(cargs.empty() ? "" : ", ", "(", t, ".tag == V_INT ? (double)", t,
@@ -10080,7 +10080,7 @@ V Emitter::ex_call(const Expr &e) {
             pa_all.push_back(cat("if (verr_pending()) ", err_bail()));
             return {pa_all, t};
         }
-        if (ret == "ptr" || ret.rfind("ptr[", 0) == 0 || ret.rfind("fn", 0) == 0) {
+        if (ret == "ptr" || ret.starts_with("ptr[") || ret.starts_with("fn")) {
             if (fl.empty() && held.empty()) return {pa_all, cat("vint((int64_t)(intptr_t)(", call, "))")};
             std::string r = new_tmp("pr");
             pa_all.push_back(cat("int64_t ", r, " = (int64_t)(intptr_t)(", call, ");"));

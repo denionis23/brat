@@ -312,10 +312,10 @@ bool is_acyclic_type(const std::string &raw, const std::set<std::string> &acyc_s
     std::string t = trim_type_ann(raw);
     if (is_copy_scalar_ann(t) || t == "str" || t == "none" || acyc_structs.count(t) > 0)
         return true;
-    if (t.size() > 8 && t.rfind("Option[", 0) == 0 && t.back() == ']') {
+    if (t.size() > 8 && t.starts_with("Option[") && t.back() == ']') {
         return is_acyclic_type(t.substr(7, t.size() - 8), acyc_structs);
     }
-    if (t.size() > 8 && t.rfind("Result[", 0) == 0 && t.back() == ']') {
+    if (t.size() > 8 && t.starts_with("Result[") && t.back() == ']') {
         std::string inner = t.substr(7, t.size() - 8);
         int depth = 0;
         for (size_t i = 0; i < inner.size(); i++) {
@@ -337,7 +337,7 @@ std::set<std::string> compute_acyclic_structs(const StructFields &sf) {
     while (changed) {
         changed = false;
         for (const auto &[raw_name, fields] : sf) {
-            std::string sname = raw_name.rfind("__enum__:", 0) == 0
+            std::string sname = raw_name.starts_with("__enum__:")
                                     ? raw_name.substr(9)
                                     : raw_name;
             if (acyc.count(sname)) continue;
@@ -454,7 +454,7 @@ void collect_var_types(const View &body, std::map<std::string, std::string> &var
         } else if (s->k == SK::ForIter && !s->a.empty()) {
             if (auto bt = infer_cap_type(s->e1.get(), vars, sf)) {
                 std::string a = trim_type_ann(*bt);
-                if (a.rfind("vec[", 0) == 0 && a.back() == ']')
+                if (a.starts_with("vec[") && a.back() == ']')
                     vars[s->a] = trim_type_ann(a.substr(4, a.size() - 5));
                 else if (a == "str")
                     vars[s->a] = "str";
@@ -1047,12 +1047,12 @@ void register_fns(const View &body, FnSummaries &fns) {
             FnSummary sum;
             std::set<std::string> written;
             for (const auto &eff : node->ext.effects)
-                if (eff.rfind("writes:", 0) == 0) written.insert(eff.substr(7));
+                if (eff.starts_with("writes:")) written.insert(eff.substr(7));
             for (size_t i = 0; i < node->ext.params.size(); i++) {
                 const auto &p = node->ext.params[i];
                 sum.params.push_back(p.name);
                 if (written.count(p.name) || p.mode == Mode::Move) sum.mut_idx.insert(i);
-                if (p.ann && (*p.ann == "ptr" || p.ann->rfind("ptr[", 0) == 0))
+                if (p.ann && (*p.ann == "ptr" || p.ann->starts_with("ptr[")))
                     sum.ptr_idx.insert(i);
             }
             if (!node->ext.name.empty()) fns[node->ext.name] = std::move(sum);
@@ -1066,7 +1066,7 @@ void register_fns(const View &body, FnSummaries &fns) {
                     if (f.params[i].mode == Mode::Mut || f.params[i].mode == Mode::Move)
                         sum.mut_idx.insert(i);
                     if (f.params[i].ann &&
-                        (*f.params[i].ann == "ptr" || f.params[i].ann->rfind("ptr[", 0) == 0))
+                        (*f.params[i].ann == "ptr" || f.params[i].ann->starts_with("ptr[")))
                         sum.ptr_idx.insert(i);
                 }
                 sum.body = view(f.body);

@@ -678,7 +678,7 @@ bool parse_pax_records(std::string_view data,
         if (eq != std::string_view::npos) {
             const std::string_view k = kv.substr(0, eq);
             const std::string_view v = kv.substr(eq + 1);
-            if (k.rfind("GNU.sparse", 0) == 0 || k.rfind("SCHILY.dev", 0) == 0)
+            if (k.starts_with("GNU.sparse") || k.starts_with("SCHILY.dev"))
                 return false;
             if (k == "path") {
                 for (unsigned char ch : v) {
@@ -847,7 +847,7 @@ bool extract_targz_raw(std::string_view gz_bytes,
         }
         std::string norm = name;
         std::replace(norm.begin(), norm.end(), '\\', '/');
-        while (norm.rfind("./", 0) == 0) norm.erase(0, 2);
+        while (norm.starts_with("./")) norm.erase(0, 2);
         if (norm.empty() || norm.front() == '/' ||
             (norm.size() >= 2 && std::isalpha(static_cast<unsigned char>(norm[0])) && norm[1] == ':')) {
             err = "path traversal in archive: " + name;
@@ -1027,7 +1027,7 @@ std::string resolve_redirect_url(const ParsedUrl &base, std::string_view loc) {
                                      : base.host;
     const std::string origin = base.scheme + "://" + host_fmt +
                                (def_port ? "" : (":" + std::to_string(base.port)));
-    if (loc.rfind("//", 0) == 0) return base.scheme + ":" + std::string(loc);
+    if (loc.starts_with("//")) return base.scheme + ":" + std::string(loc);
     if (!loc.empty() && loc.front() == '/') return origin + std::string(loc);
     std::string dir = base.target;
     const size_t q = dir.find('?');
@@ -1675,7 +1675,7 @@ bool fetch_http_single(const ParsedUrl &u,
                                                ? hdr_block
                                                : hdr_block.substr(0, first_eol);
             const size_t sp1 = sline.find(' ');
-            if (sline.rfind("HTTP/1.", 0) != 0 || sp1 == std::string_view::npos || sp1 + 4 > sline.size()) {
+            if (!sline.starts_with("HTTP/1.") || sp1 == std::string_view::npos || sp1 + 4 > sline.size()) {
                 cleanup();
                 err = "malformed HTTP status line";
                 return false;
@@ -1819,14 +1819,14 @@ bool fetch_url(const std::string &url,
     std::string scheme_low = url.substr(0, std::min<size_t>(url.size(), 8));
     scheme_low = ascii_lower(scheme_low);
 
-    if (scheme_low.rfind("file:", 0) == 0) {
+    if (scheme_low.starts_with("file:")) {
         if (!allow_file) {
             err = "fetch " + url + ": remote source may not reference file:// URL";
             return false;
         }
         if (connected_internal_out) *connected_internal_out = true;
         std::string rest = url.substr(5);
-        if (rest.rfind("///", 0) == 0) {
+        if (rest.starts_with("///")) {
 #if defined(_WIN32)
             if (rest.size() >= 5 && std::isalpha(static_cast<unsigned char>(rest[3])) && rest[4] == ':')
                 rest.erase(0, 3);
@@ -1835,9 +1835,9 @@ bool fetch_url(const std::string &url,
 #else
             rest.erase(0, 2);
 #endif
-        } else if (rest.rfind("//localhost/", 0) == 0) {
+        } else if (rest.starts_with("//localhost/")) {
             rest.erase(0, 11);
-        } else if (rest.rfind("//", 0) == 0) {
+        } else if (rest.starts_with("//")) {
             err = "fetch " + url + ": unsupported file:// host";
             return false;
         }

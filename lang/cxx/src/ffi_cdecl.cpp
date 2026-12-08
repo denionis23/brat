@@ -223,15 +223,15 @@ static std::string strip_include_guard(const std::string &src) {
     std::string l0 = trim_sv(lines[first]);
     std::string l1 = trim_sv(lines[first + 1]);
     std::string guard;
-    if (l0.rfind("#ifndef", 0) == 0 && std::isspace(static_cast<unsigned char>(l0[7]))) {
+    if (l0.starts_with("#ifndef") && std::isspace(static_cast<unsigned char>(l0[7]))) {
         guard = trim_sv(std::string_view(l0).substr(7));
     }
-    if (!guard.empty() && is_valid_ident(guard) && l1.rfind("#define", 0) == 0) {
+    if (!guard.empty() && is_valid_ident(guard) && l1.starts_with("#define")) {
         auto rest = trim_sv(std::string_view(l1).substr(7));
-        if (rest == guard || (rest.rfind(guard, 0) == 0 && std::isspace(static_cast<unsigned char>(rest[guard.size()])))) {
+        if (rest == guard || (rest.starts_with(guard) && std::isspace(static_cast<unsigned char>(rest[guard.size()])))) {
             size_t last = lines.size();
             while (last > first + 2 && trim_sv(lines[last - 1]).empty()) --last;
-            if (last > first + 2 && trim_sv(lines[last - 1]).rfind("#endif", 0) == 0) {
+            if (last > first + 2 && trim_sv(lines[last - 1]).starts_with("#endif")) {
                 lines[first].clear();
                 lines[first + 1].clear();
                 lines[last - 1].clear();
@@ -280,7 +280,7 @@ static bool read_header_rec(const fs::path &p, std::set<std::string> &seen, std:
         std::string t = trim_sv(line);
         if (!t.empty() && t[0] == '#') {
             std::string body = trim_sv(std::string_view(t).substr(1));
-            if (body.rfind("include", 0) == 0) {
+            if (body.starts_with("include")) {
                 std::string arg = trim_sv(std::string_view(body).substr(7));
                 if (arg.size() >= 2 && arg.front() == '"' && arg.back() == '"') {
                     std::string rel = arg.substr(1, arg.size() - 2);
@@ -321,7 +321,7 @@ TargetModel make_target_model(std::string_view triple) {
     low = ascii_lower(low);
     auto has = [&](std::string_view sub) { return low.find(sub) != std::string::npos; };
     bool is32 = has("i386") || has("i486") || has("i586") || has("i686") || has("wasm32") ||
-                has("riscv32") || has("armv7") || has("arm-") || low.rfind("arm", 0) == 0;
+                has("riscv32") || has("armv7") || has("arm-") || low.starts_with("arm");
     if (has("aarch64") || has("arm64")) is32 = false;
     if (is32) {
         m.ptr = 4;
@@ -387,7 +387,7 @@ bool preprocess_header_cc(const std::string &path,
                     if (!p.empty()) {
                         argv = std::move(parts);
                         argv[0] = std::move(p);
-                        if (fs::path(argv[0]).filename().string().rfind("zig", 0) == 0 &&
+                        if (fs::path(argv[0]).filename().string().starts_with("zig") &&
                             !(argv.size() >= 2 && argv[1] == "cc")) {
                             argv.insert(argv.begin() + 1, "cc");
                         }
@@ -469,7 +469,7 @@ bool preprocess_header_cc(const std::string &path,
     auto is_plumbing_hdr = [](const std::string &fname) -> bool {
         std::string b = fs::path(fname).filename().string();
         return b == "stdc-predef.h" || b == "features.h" || b == "features-time64.h" ||
-               b == "cdefs.h" || b.rfind("stubs", 0) == 0;
+               b == "cdefs.h" || b.starts_with("stubs");
     };
     auto is_reserved_sys_macro = [](std::string_view def_rest) -> bool {
         if (def_rest.size() >= 2 && def_rest[0] == '_') {
@@ -481,7 +481,7 @@ bool preprocess_header_cc(const std::string &path,
 
     auto path_in_sys_include = [](const fs::path &p) -> bool {
         std::string s = p.generic_string();
-        return s.rfind("/usr/include/", 0) == 0 ||
+        return s.starts_with("/usr/include/") ||
                s.find("/sysroot/usr/include/") != std::string::npos ||
                s.find(".sdk/usr/include/") != std::string::npos ||
                s.find("/mingw64/include/") != std::string::npos ||
@@ -494,7 +494,7 @@ bool preprocess_header_cc(const std::string &path,
         std::string sln;
         while (std::getline(scan, sln)) {
             std::string st = trim_sv(sln);
-            if (st.rfind("# ", 0) == 0 && st.find('"') != std::string::npos) {
+            if (st.starts_with("# ") && st.find('"') != std::string::npos) {
                 size_t q1 = st.find('"');
                 size_t q2 = st.find('"', q1 + 1);
                 if (q2 != std::string::npos) {
@@ -524,7 +524,7 @@ bool preprocess_header_cc(const std::string &path,
     std::string line;
     while (std::getline(iss, line)) {
         std::string t = trim_sv(line);
-        if (t.rfind("# ", 0) == 0 && t.find('"') != std::string::npos) {
+        if (t.starts_with("# ") && t.find('"') != std::string::npos) {
             size_t q1 = t.find('"');
             size_t q2 = t.find('"', q1 + 1);
             if (q2 != std::string::npos) {
@@ -548,7 +548,7 @@ bool preprocess_header_cc(const std::string &path,
         if (mode == PpMode::CmdLine) {
             if (!t.empty() && t[0] == '#') {
                 std::string body = trim_sv(std::string_view(t).substr(1));
-                if (body.rfind("define", 0) == 0) {
+                if (body.starts_with("define")) {
                     std::string rest = trim_sv(std::string_view(body).substr(6));
                     if (!rest.empty() && std::isalpha(static_cast<unsigned char>(rest[0]))) {
                         out += line;
@@ -560,11 +560,11 @@ bool preprocess_header_cc(const std::string &path,
         }
         if (!t.empty() && t[0] == '#') {
             std::string body = trim_sv(std::string_view(t).substr(1));
-            if (body.rfind("define", 0) == 0) {
+            if (body.starts_with("define")) {
                 std::string rest = trim_sv(std::string_view(body).substr(6));
                 if (mode == PpMode::SysKeep && is_reserved_sys_macro(rest)) continue;
                 emit_pp_line(line);
-            } else if (body.rfind("pragma", 0) == 0) {
+            } else if (body.starts_with("pragma")) {
                 emit_pp_line(line);
             }
             continue;
@@ -1073,7 +1073,7 @@ static bool parse_fnptr_decl(std::string_view raw, std::string &norm_type, std::
     if (nstars != 1) return false;
     std::string rest_inner = trim_sv(std::string_view(inner).substr(k));
     if (rest_inner == "const") rest_inner.clear();
-    else if (rest_inner.rfind("const ", 0) == 0) rest_inner = trim_sv(std::string_view(rest_inner).substr(6));
+    else if (rest_inner.starts_with("const ")) rest_inner = trim_sv(std::string_view(rest_inner).substr(6));
     if (!rest_inner.empty() && !is_valid_ident(rest_inner)) return false;
 
     size_t lp2 = rp1 + 1;
@@ -1395,7 +1395,7 @@ static void parse_struct_body(const std::string &rec_name,
                         out.aliases.insert(synth);
                         parse_struct_body(synth, inner, sub_union, sub_packed, active_pack, out, consts, depth + 1);
                         std::string arr_part;
-                        if (ftype.size() > 3 && ftype.rfind("int", 0) == 0) arr_part = trim_sv(std::string_view(ftype).substr(3));
+                        if (ftype.size() > 3 && ftype.starts_with("int")) arr_part = trim_sv(std::string_view(ftype).substr(3));
                         if (!arr_part.empty()) out.arrays.insert(rec_name);
                         fields.emplace_back(fname, synth + arr_part);
                     } else {
@@ -1540,7 +1540,7 @@ bool parse_c_header(std::string_view raw_text,
                 while (j < raw_lines.size() && trim_sv(raw_lines[j]).empty()) ++j;
                 size_t k = j + 1;
                 while (k < raw_lines.size() && trim_sv(raw_lines[k]).empty()) ++k;
-                if (j < raw_lines.size() && k < raw_lines.size() && trim_sv(raw_lines[k]).rfind("#endif", 0) == 0) {
+                if (j < raw_lines.size() && k < raw_lines.size() && trim_sv(raw_lines[k]).starts_with("#endif")) {
                     std::string mid = trim_sv(raw_lines[j]);
                     if (mid == "extern \"C\" {" || mid == "}" || mid == "};") {
                         li = k;
@@ -1551,8 +1551,8 @@ bool parse_c_header(std::string_view raw_text,
             if (!t.empty() && t[0] == '#') {
                 std::string body = trim_sv(std::string_view(t).substr(1));
                 if (body.empty()) continue;
-                if (body.rfind("include", 0) == 0) continue;
-                if (body.rfind("define", 0) == 0 && (body.size() == 6 || std::isspace(static_cast<unsigned char>(body[6])))) {
+                if (body.starts_with("include")) continue;
+                if (body.starts_with("define") && (body.size() == 6 || std::isspace(static_cast<unsigned char>(body[6])))) {
                     std::string rest = trim_sv(std::string_view(body).substr(6));
                     size_t np = 0;
                     while (np < rest.size() && is_identc(rest[np])) ++np;
@@ -1574,15 +1574,15 @@ bool parse_c_header(std::string_view raw_text,
                     }
                     continue;
                 }
-                if (body.rfind("undef", 0) == 0 && (body.size() == 5 || std::isspace(static_cast<unsigned char>(body[5])))) {
+                if (body.starts_with("undef") && (body.size() == 5 || std::isspace(static_cast<unsigned char>(body[5])))) {
                     std::string uname = trim_sv(std::string_view(body).substr(5));
                     obj_macros.erase(uname);
                     continue;
                 }
-                if (body.rfind("pragma", 0) == 0 && (body.size() == 6 || std::isspace(static_cast<unsigned char>(body[6])))) {
+                if (body.starts_with("pragma") && (body.size() == 6 || std::isspace(static_cast<unsigned char>(body[6])))) {
                     std::string pr = trim_sv(std::string_view(body).substr(6));
                     if (pr == "once") continue;
-                    if (pr.rfind("pack", 0) == 0) {
+                    if (pr.starts_with("pack")) {
                         clean_lines.push_back("__BRAT_PRAGMA_PACK__ " + pr + ";");
                         continue;
                     }
@@ -1723,7 +1723,7 @@ bool parse_c_header(std::string_view raw_text,
                 if (dc == 0 && matching_brace == std::string::npos) {
                     matching_brace = pos;
                     std::string pre = trim_sv(std::string_view(flat_src).substr(start, first_brace - start));
-                    if (pre.find('(') != std::string::npos && pre.rfind("typedef", 0) != 0 &&
+                    if (pre.find('(') != std::string::npos && !pre.starts_with("typedef") &&
                         pre.find("struct") == std::string::npos && pre.find("union") == std::string::npos &&
                         pre.find("enum") == std::string::npos) {
                         ++pos;
@@ -1756,7 +1756,7 @@ bool parse_c_header(std::string_view raw_text,
             std::string tail_raw = (rel_cb + 1 < item.size()) ? trim_sv(std::string_view(item).substr(rel_cb + 1)) : "";
 
             std::string head_clean = trim_sv(strip_c_attrs(head_raw));
-            if (head_clean.find('(') != std::string::npos && head_clean.rfind("typedef", 0) != 0) {
+            if (head_clean.find('(') != std::string::npos && !head_clean.starts_with("typedef")) {
                 continue;
             }
 
@@ -1864,7 +1864,7 @@ bool parse_c_header(std::string_view raw_text,
         std::string clean_item = trim_sv(strip_c_attrs(item));
         if (clean_item.empty()) continue;
 
-        if (clean_item.rfind("enum ", 0) == 0 && clean_item.find(':') != std::string::npos) {
+        if (clean_item.starts_with("enum ") && clean_item.find(':') != std::string::npos) {
             size_t col = clean_item.find(':');
             auto ew = ident_words(std::string_view(clean_item).substr(0, col));
             std::string ebase = trim_sv(std::string_view(clean_item).substr(col + 1));
@@ -1875,7 +1875,7 @@ bool parse_c_header(std::string_view raw_text,
             continue;
         }
 
-        if (clean_item.rfind("typedef ", 0) == 0 || clean_item.rfind("typedef\t", 0) == 0) {
+        if (clean_item.starts_with("typedef ") || clean_item.starts_with("typedef\t")) {
             std::string rest = trim_sv(std::string_view(clean_item).substr(7));
             std::string fn_t, fn_alias;
             if (parse_fnptr_decl(rest, fn_t, fn_alias) && !fn_alias.empty()) {
@@ -1953,9 +1953,9 @@ bool parse_c_header(std::string_view raw_text,
                     }
                     if (outer_lp >= head.size()) continue;
                     std::string base_ret = trim_sv(std::string_view(head).substr(0, outer_lp));
-                    if (base_ret.rfind("extern ", 0) == 0)
+                    if (base_ret.starts_with("extern "))
                         base_ret = trim_sv(std::string_view(base_ret).substr(7));
-                    if (base_ret.rfind("static ", 0) == 0 || base_ret.empty()) continue;
+                    if (base_ret.starts_with("static ") || base_ret.empty()) continue;
                     std::string mid = trim_sv(std::string_view(head).substr(outer_lp + 1, head.size() - outer_lp - 2));
                     if (mid.empty() || mid[0] != '*') continue;
                     mid = trim_sv(std::string_view(mid).substr(1));
@@ -1983,8 +1983,8 @@ bool parse_c_header(std::string_view raw_text,
                 } else {
                     if (!split_c_decl_type_and_name(head, const_env, ret_t, fn_name, false) || fn_name.empty())
                         continue;
-                    if (ret_t.rfind("extern ", 0) == 0) ret_t = trim_sv(std::string_view(ret_t).substr(7));
-                    if (ret_t.rfind("static ", 0) == 0) continue;
+                    if (ret_t.starts_with("extern ")) ret_t = trim_sv(std::string_view(ret_t).substr(7));
+                    if (ret_t.starts_with("static ")) continue;
                     args_str = trim_sv(std::string_view(clean_item).substr(
                         match_lp + 1, clean_item.size() - match_lp - 2));
                 }
@@ -2175,7 +2175,7 @@ bool parse_brat_callback(std::string_view ann,
         ret_out = "none";
         return true;
     }
-    if (rest.rfind("->", 0) == 0) {
+    if (rest.starts_with("->")) {
         ret_out = trim_sv(std::string_view(rest).substr(2));
         return !ret_out.empty();
     }
@@ -2215,7 +2215,7 @@ bool is_const_pointee(std::string_view raw_ct, const CDecl *cdecl) {
 
 std::optional<std::pair<std::string, int64_t>> parse_array_field_type(std::string_view t) {
     std::string s = trim_sv(t);
-    if (s.rfind("ptr[", 0) == 0 || s.find('[') == std::string::npos || s.back() != ']') return std::nullopt;
+    if (s.starts_with("ptr[") || s.find('[') == std::string::npos || s.back() != ']') return std::nullopt;
     size_t lb = s.find('[');
     std::string elem = trim_sv(std::string_view(s).substr(0, lb));
     std::string cnt = trim_sv(std::string_view(s).substr(lb + 1, s.size() - lb - 2));
@@ -2227,7 +2227,7 @@ std::optional<std::pair<std::string, int64_t>> parse_array_field_type(std::strin
 
 std::string element_of_ptr(std::string_view t) {
     std::string s = trim_sv(t);
-    if (s.rfind("ptr[", 0) == 0 && s.back() == ']')
+    if (s.starts_with("ptr[") && s.back() == ']')
         return trim_sv(std::string_view(s).substr(4, s.size() - 5));
     return {};
 }
@@ -2237,7 +2237,7 @@ std::optional<int64_t> brat_abi_width(std::string_view t, const TargetModel &tm)
     if (t == "i16" || t == "u16") return 2;
     if (t == "i32" || t == "u32" || t == "f32") return 4;
     if (t == "i64" || t == "u64" || t == "f64") return 8;
-    if (t == "usize" || t == "ptr" || t == "str" || t.rfind("ptr[", 0) == 0 || t.rfind("fn(", 0) == 0)
+    if (t == "usize" || t == "ptr" || t == "str" || t.starts_with("ptr[") || t.rfind("fn(", 0) == 0)
         return tm.ptr;
     return std::nullopt;
 }

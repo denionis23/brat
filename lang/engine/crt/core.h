@@ -459,7 +459,8 @@ BFN_HOT bint vstr_empty(Val v) {
     return v.sso ? (((const char *)&v)[1] == '\0') : (!v.as.str || v.as.str[0] == '\0');
 }
 BFN_HOT int vstr_has_nul(const Val *v) {
-    return memchr(vstr_c(v), 0, vstr_len_fast(v)) != NULL;
+    size_t n = vstr_len_fast(v);
+    return n ? (memchr(vstr_c(v), 0, n) != NULL) : 0;
 }
 
 #define BVPIN_SLAB_SHIFT 12u

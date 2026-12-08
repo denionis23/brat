@@ -77,7 +77,7 @@ bool read_crt_bundle(const std::filesystem::path &engine_dir, std::string &out) 
     while (std::getline(iss, line)) {
         if (!line.empty() && line.back() == '\r') line.pop_back();
         const std::string pfx = "#include \"crt/";
-        if (line.rfind(pfx, 0) == 0 && line.size() > pfx.size() + 1 && line.back() == '"') {
+        if (line.starts_with(pfx) && line.size() > pfx.size() + 1 && line.back() == '"') {
             const std::string sub = line.substr(pfx.size(), line.size() - pfx.size() - 1);
             std::string part;
             if (!read_file((engine_dir / "crt" / sub).string(), part)) return false;
@@ -480,7 +480,7 @@ static std::string compiler_cache_context(const std::string &compiler) {
     for (size_t i = 1; i < parts.size(); ++i)
         material += "|arg=" + std::to_string(parts[i].size()) + ":" + parts[i];
     for (const auto &entry : variables) {
-        if (!cwd_matters && (entry.rfind("PWD=", 0) == 0 || entry.rfind("OLDPWD=", 0) == 0)) continue;
+        if (!cwd_matters && (entry.starts_with("PWD=") || entry.starts_with("OLDPWD="))) continue;
         material += "|" + std::to_string(entry.size()) + ":" + entry;
     }
     return sha256_hex(material);
@@ -612,7 +612,7 @@ static std::string ffi_data_model(const std::string &triple) {
         "wasm32", "mips", "riscv32", "powerpc-", "x86-64-32"
     };
     for (const char *p : ilp32_pfx)
-        if (t.rfind(p, 0) == 0) return "ilp32";
+        if (t.starts_with(p)) return "ilp32";
     if (t.find("-gnux32") != std::string::npos || t.find("-x32") != std::string::npos ||
         t.find("ilp32") != std::string::npos)
         return "ilp32";
@@ -750,7 +750,7 @@ static std::pair<int, int> ffi_field_shape(
     std::string base = ty;
     int mult = 1;
     const size_t lb = ty.find('[');
-    if (lb != std::string::npos && ty.back() == ']' && ty.rfind("ptr[", 0) != 0) {
+    if (lb != std::string::npos && ty.back() == ']' && !ty.starts_with("ptr[")) {
         base = ty.substr(0, lb);
         int cnt = 0;
         for (size_t i = lb + 1; i + 1 < ty.size(); ++i) {
@@ -765,7 +765,7 @@ static std::pair<int, int> ffi_field_shape(
     else if (base == "i16" || base == "u16") { sz = 2; al = 2; }
     else if (base == "i32" || base == "u32" || base == "f32") { sz = 4; al = 4; }
     else if (base == "i64" || base == "u64" || base == "f64") { sz = 8; al = a8_bytes; }
-    else if (base == "str" || base == "ptr" || base.rfind("ptr[", 0) == 0 ||
+    else if (base == "str" || base == "ptr" || base.starts_with("ptr[") ||
              base.rfind("fn(", 0) == 0) {
         sz = ptr_bytes; al = ptr_bytes;
     } else {
@@ -825,8 +825,8 @@ std::string build_ffi_contract_c(const std::vector<SourceFile> &files,
     tl = ascii_lower(tl);
     const bool i386_sysv =
         (model == "ilp32") &&
-        (tl.rfind("i386", 0) == 0 || tl.rfind("i486", 0) == 0 ||
-         tl.rfind("i586", 0) == 0 || tl.rfind("i686", 0) == 0) &&
+        (tl.starts_with("i386") || tl.starts_with("i486") ||
+         tl.starts_with("i586") || tl.starts_with("i686")) &&
         tl.find("win") == std::string::npos && tl.find("mingw") == std::string::npos;
     const int wide_align_bits = i386_sysv ? 32 : 64;
     const int ptr_bytes = ptr_bits / 8;
@@ -1113,7 +1113,7 @@ static bool collect_vendored_c_objects(const std::vector<SourceFile> &files,
                         const std::string krel(lock_tape.str_view(fk));
                         const std::string prefix = pkg_name + "/";
                         std::filesystem::path fp;
-                        if (krel.rfind(prefix, 0) != 0 ||
+                        if (!krel.starts_with(prefix) ||
                             !confined_subpath(pkg_dir, std::string_view(krel).substr(prefix.size()), fp)) {
                             out_err = "unsafe locked file path " + krel;
                             return false;
@@ -1206,7 +1206,7 @@ static bool collect_vendored_c_objects(const std::vector<SourceFile> &files,
                 return false;
             }
             std::string cs(mtape.str_view(cs_item));
-            if (cs.rfind(pkg_name + "/", 0) == 0) cs = cs.substr(pkg_name.size() + 1);
+            if (cs.starts_with(pkg_name + "/")) cs = cs.substr(pkg_name.size() + 1);
             if (cs.size() < 3 || cs.substr(cs.size() - 2) != ".c") {
                 out_err = "c_source must end in .c: " + cs;
                 return false;
@@ -1321,7 +1321,7 @@ static std::string format_link_lib(const std::string &lib, const std::string &pk
         return lib;
     if (pkind == "macos" || pkind == "windows") {
         std::string s = lib;
-        if (s.rfind("lib", 0) == 0 && s.size() > 3) s = s.substr(3);
+        if (s.starts_with("lib") && s.size() > 3) s = s.substr(3);
         for (const char *ext : {".dylib", ".dll", ".so", ".a", ".lib"}) {
             const size_t el = std::strlen(ext);
             if (s.size() > el && s.compare(s.size() - el, el, ext) == 0) {
@@ -1372,7 +1372,7 @@ static void maybe_append_crt_pch(const std::string &compiler,
     for (size_t i = 1; i < cc_parts.size(); ++i) {
         const std::string &fl = cc_parts[i];
         if (fl == "cc") return;
-        if (fl.rfind("-Wl,", 0) == 0 || fl.rfind("-l", 0) == 0 || fl.rfind("-L", 0) == 0)
+        if (fl.rfind("-Wl,", 0) == 0 || fl.starts_with("-l") || fl.starts_with("-L"))
             continue;
         extra_cc_flags.push_back(fl);
     }
@@ -1548,7 +1548,7 @@ static int build_one(const char *arg0, const std::string &file,
         std::fprintf(stderr, "brat build: no C compiler found (set BRAT_CC)\n");
         return 1;
     }
-    const bool zig_any = std::filesystem::path(cc_parts[0]).filename().string().rfind("zig", 0) == 0;
+    const bool zig_any = std::filesystem::path(cc_parts[0]).filename().string().starts_with("zig");
     const bool zig = zig_any && !(cc_parts.size() >= 2 && cc_parts[1] == "cc");
     if (target.size() && !zig_any) {
         std::fprintf(stderr, "brat build: --target needs zig cc\n");
@@ -1731,7 +1731,7 @@ static int run_one(const char *arg0, const std::string &file, int opt,
                      compiler.c_str());
         return 1;
     }
-    const bool run_zig = std::filesystem::path(cc_parts[0]).filename().string().rfind("zig", 0) == 0 &&
+    const bool run_zig = std::filesystem::path(cc_parts[0]).filename().string().starts_with("zig") &&
                          !(cc_parts.size() >= 2 && cc_parts[1] == "cc");
     std::vector<std::string> vendored_objs;
     std::string vendored_digest, vendored_err;
@@ -2026,7 +2026,7 @@ std::size_t type_errors(const std::vector<SourceFile> &files, std::size_t i,
     if (arena_only) {
         std::vector<TypeErr> filtered;
         for (const auto &e : errs) {
-            if (e.msg.rfind("arena: ", 0) == 0) filtered.push_back(e);
+            if (e.msg.starts_with("arena: ")) filtered.push_back(e);
         }
         errs = std::move(filtered);
     }
@@ -2152,9 +2152,9 @@ int brat_cli_main(int argc, char **argv) {
             else if (arg == "-g" || arg == "--debug") debug_info = true;
             else if (arg == "--unsafe-ffi") unsafe_ffi = true;
             else if (arg == "--header" && i + 1 < argc) ffi_header = argv[++i];
-            else if (arg.rfind("--header=", 0) == 0) ffi_header = arg.substr(9);
+            else if (arg.starts_with("--header=")) ffi_header = arg.substr(9);
             else if (arg == "--object" && i + 1 < argc) ffi_objects.push_back(argv[++i]);
-            else if (arg.rfind("--object=", 0) == 0) ffi_objects.push_back(arg.substr(9));
+            else if (arg.starts_with("--object=")) ffi_objects.push_back(arg.substr(9));
             else if (arg == "--trace-lines") trace_lines = true;
             else if (arg == "--no-check") no_check = true;
             else if (arg == "--mem" && i + 1 < argc) {
@@ -2163,7 +2163,7 @@ int brat_cli_main(int argc, char **argv) {
                     std::fprintf(stderr, "brat run: bad --mem '%s'\n", value.c_str());
                     return 2;
                 }
-            } else if (arg.rfind("--mem=", 0) == 0) {
+            } else if (arg.starts_with("--mem=")) {
                 const std::string value = arg.substr(6);
                 if (!parse_memory(value, memory_limit)) {
                     std::fprintf(stderr, "brat run: bad --mem '%s'\n", value.c_str());
@@ -2217,7 +2217,7 @@ int brat_cli_main(int argc, char **argv) {
             const std::string arg = argv[i];
             if (arg == "-o" && i + 1 < argc) output = argv[++i];
             else if (arg == "--target" && i + 1 < argc) target = argv[++i];
-            else if (arg.rfind("--target=", 0) == 0) target = arg.substr(9);
+            else if (arg.starts_with("--target=")) target = arg.substr(9);
             else if (arg == "--mem" && i + 1 < argc) {
                 const std::string value = argv[++i];
                 if (!parse_memory(value, memory_limit)) {
@@ -2226,7 +2226,7 @@ int brat_cli_main(int argc, char **argv) {
                                  value.c_str());
                     return 2;
                 }
-            } else if (arg.rfind("--mem=", 0) == 0) {
+            } else if (arg.starts_with("--mem=")) {
                 const std::string value = arg.substr(6);
                 if (!parse_memory(value, memory_limit)) {
                     std::fprintf(stderr, "brat build: bad --mem '%s' "
@@ -2244,16 +2244,16 @@ int brat_cli_main(int argc, char **argv) {
                 static_link = false;
                 shared = true;
             } else if (arg == "--link" && i + 1 < argc) link_flags.push_back(argv[++i]);
-            else if (arg.rfind("--link=", 0) == 0) link_flags.push_back(arg.substr(7));
+            else if (arg.starts_with("--link=")) link_flags.push_back(arg.substr(7));
             else if (arg == "-O0") opt = 0;
             else if (arg == "-O1") opt = 1;
             else if (arg == "-O2") opt = 2;
             else if (arg == "-g" || arg == "--debug") debug_info = true;
             else if (arg == "--unsafe-ffi") unsafe_ffi = true;
             else if (arg == "--header" && i + 1 < argc) ffi_header = argv[++i];
-            else if (arg.rfind("--header=", 0) == 0) ffi_header = arg.substr(9);
+            else if (arg.starts_with("--header=")) ffi_header = arg.substr(9);
             else if (arg == "--object" && i + 1 < argc) ffi_objects.push_back(argv[++i]);
-            else if (arg.rfind("--object=", 0) == 0) ffi_objects.push_back(arg.substr(9));
+            else if (arg.starts_with("--object=")) ffi_objects.push_back(arg.substr(9));
             else if (arg == "--trace-lines") trace_lines = true;
             else if (arg == "--no-check") no_check = true;
             else if (!arg.empty() && arg[0] == '-') {

@@ -810,7 +810,7 @@ std::optional<BorrowNote> undeclared_rel(const std::string &name,
     if (BUILTIN_HEADS.count(name)) {
         std::string have;
         for (const std::string &b : BUILTINS) {
-            if (b.rfind(name + ".", 0) == 0) have += (have.empty() ? "`" : ", `") + b + "`";
+            if (b.starts_with(name + ".")) have += (have.empty() ? "`" : ", `") + b + "`";
         }
         return BorrowNote{0, "help: `" + name + "` is not a value; it has " + have};
     }
@@ -1757,7 +1757,7 @@ void merge_arm(Decls &decl, const Decls &arm, const Body &body, Errs &errs) {
 bool is_raw_ptr_decl(const Decl &d) {
     if (d.owned || d.borrowed_ptr) return true;
     if (!d.ann) return false;
-    return *d.ann == "ptr" || d.ann->rfind("ptr[", 0) == 0;
+    return *d.ann == "ptr" || d.ann->starts_with("ptr[");
 }
 
 void scan_defer_call_moves(const Expr *e, Decls &decl, Borrows &borrows, Errs &errs,
@@ -2769,7 +2769,7 @@ void nested_fns(const std::vector<StmtP> &body, std::vector<const Stmt *> &out) 
 static std::vector<size_t> extern_borrows_indices(const ExternDecl &ext) {
     std::vector<size_t> out;
     for (const std::string &eff : ext.effects) {
-        if (eff.rfind("borrows:", 0) == 0) {
+        if (eff.starts_with("borrows:")) {
             std::string bp = eff.substr(8);
             for (size_t i = 0; i < ext.params.size(); i++) {
                 if (ext.params[i].name == bp &&
@@ -2881,7 +2881,7 @@ std::vector<std::string> split_ffi_types(const std::string &text) {
 
 std::optional<std::pair<std::vector<std::string>, std::string>> callback_parts(const std::string &ann) {
     std::string text = trim_ffi_type(ann);
-    if (text.rfind("fn", 0) != 0) return std::nullopt;
+    if (!text.starts_with("fn")) return std::nullopt;
     size_t open_at = 2;
     while (open_at < text.size() && std::isspace(static_cast<unsigned char>(text[open_at]))) open_at++;
     if (open_at >= text.size() || text[open_at] != '(') return std::nullopt;
@@ -2898,7 +2898,7 @@ std::optional<std::pair<std::vector<std::string>, std::string>> callback_parts(c
     auto params = split_ffi_types(text.substr(open_at + 1, close_at - open_at - 1));
     std::string tail = trim_ffi_type(text.substr(close_at + 1));
     if (tail.empty()) return std::make_pair(params, std::string("none"));
-    if (tail.rfind("->", 0) == 0) {
+    if (tail.starts_with("->")) {
         std::string result = trim_ffi_type(tail.substr(2));
         if (!result.empty()) return std::make_pair(params, result);
     }
@@ -2910,11 +2910,11 @@ bool ffi_nested_ok(const std::string &ann, const std::set<std::string> &structs,
     std::string a = trim_ffi_type(ann);
     if (a == "none") return allow_none;
     if (FFI_SLOTS.count(a) || structs.count(a)) return true;
-    if (a.rfind("ptr[", 0) == 0 && a.size() >= 5 && a.back() == ']') {
+    if (a.starts_with("ptr[") && a.size() >= 5 && a.back() == ']') {
         std::string inner = trim_ffi_type(a.substr(4, a.size() - 5));
         return !inner.empty() && ffi_nested_ok(inner, structs, false, false);
     }
-    if (allow_fn && a.rfind("fn", 0) == 0) {
+    if (allow_fn && a.starts_with("fn")) {
         auto parts = callback_parts(a);
         if (!parts) return false;
         for (const auto &param : parts->first)
@@ -2928,7 +2928,7 @@ bool ffi_slot_ok(const std::optional<std::string> &ann, const std::set<std::stri
                  bool allow_array = false) {
     if (!ann || *ann == "none") return true;
     const std::string &a = *ann;
-    if (allow_array && a.rfind("ptr[", 0) != 0 && a.find('[') != std::string::npos && !a.empty() && a.back() == ']') {
+    if (allow_array && !a.starts_with("ptr[") && a.find('[') != std::string::npos && !a.empty() && a.back() == ']') {
         auto lb = a.find('[');
         std::string elem = a.substr(0, lb);
         auto ef = elem.find_first_not_of(" \t");

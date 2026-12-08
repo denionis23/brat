@@ -101,12 +101,12 @@ struct DwarfSections {
     std::string *slot_for(std::string_view sname, bool allow_zdebug = false, bool macho = false) {
         std::string_view tail;
         if (macho) {
-            if (sname.rfind("__debug_", 0) != 0) return nullptr;
+            if (!sname.starts_with("__debug_")) return nullptr;
             tail = sname.substr(8);
             if (tail == "str_offs") return &debug_str_offsets;
-        } else if (sname.rfind(".debug_", 0) == 0) {
+        } else if (sname.starts_with(".debug_")) {
             tail = sname.substr(7);
-        } else if (allow_zdebug && sname.rfind(".zdebug_", 0) == 0) {
+        } else if (allow_zdebug && sname.starts_with(".zdebug_")) {
             tail = sname.substr(8);
         } else {
             return nullptr;
@@ -992,7 +992,7 @@ bool extract_elf_sec_bytes(std::string_view file,
         err = "unsupported ELF compression type " + std::to_string(ctype) + " in " + std::string(sname);
         return false;
     }
-    if (sname.rfind(".zdebug_", 0) == 0) {
+    if (sname.starts_with(".zdebug_")) {
         if (sz < 12 || std::memcmp(raw, "ZLIB", 4) != 0) {
             err = "malformed .zdebug header in " + std::string(sname);
             return false;
@@ -1558,7 +1558,7 @@ bool inspect_object_bytes(std::string_view data, std::string_view label, ObjectI
             std::string_view member(data.data() + body_start, sz);
             pos = body_start + sz;
             if ((sz & 1u) && pos < data.size()) ++pos;
-            if (name_field.rfind("#1/", 0) == 0) {
+            if (name_field.starts_with("#1/")) {
                 size_t nlen = 0;
                 bool ok_nl = name_field.size() > 3;
                 for (size_t k = 3; k < name_field.size(); ++k) {
@@ -1575,7 +1575,7 @@ bool inspect_object_bytes(std::string_view data, std::string_view label, ObjectI
                 member.remove_prefix(nlen);
             }
             if (name_field == "/" || name_field == "//" || name_field == "/SYM64/" ||
-                name_field.rfind("__.SYMDEF", 0) == 0 || member.empty())
+                name_field.starts_with("__.SYMDEF") || member.empty())
                 continue;
             ObjectInfo sub;
             std::string sub_err;

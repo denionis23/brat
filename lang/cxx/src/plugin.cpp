@@ -189,7 +189,7 @@ std::optional<CbSlot> parse_cb_slot(const std::string &slot) {
 std::string c_type_str(const std::string &raw) {
     const std::string t = norm_slot(raw);
     if (t == "none") return "none";
-    if (t.rfind("fn(", 0) == 0 || t.rfind("ptr[", 0) == 0) return "ptr";
+    if (t.rfind("fn(", 0) == 0 || t.starts_with("ptr[")) return "ptr";
     if (t == "str" || t == "ptr" || t == "own ptr" || t == "&ptr" || t == "out ptr") return "ptr";
     if (t == "f32" || t == "f64") return "f64";
     if (t == "i8" || t == "i16" || t == "i32" || t == "i64" || t == "u8" ||
