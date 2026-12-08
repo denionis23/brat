@@ -532,7 +532,7 @@ static ToolResult invoke_tool(std::string_view name, const json_wire::JsonTape &
             command.push_back("--target");
             command.emplace_back(tape.str_view(target_node));
         }
-        return finish_cli_json(call(std::move(command), kDefaultTimeoutMs, dir));
+        return finish_cli_json(call(command, kDefaultTimeoutMs, dir));
     }
     return {"unknown tool", true};
 }

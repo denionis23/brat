@@ -654,8 +654,7 @@ bool valid_archive_name(std::string_view value) {
               (c >= '0' && c <= '9') || c == '_'))
             return false;
     const std::string low = ascii_lower(value);
-    if (low == "std" || is_win_device(low)) return false;
-    return true;
+    return low != "std" && !is_win_device(low);
 }
 
 bool valid_archive_relpath(std::string_view rel, std::string_view archive) {

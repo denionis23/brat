@@ -970,6 +970,7 @@ std::vector<BorrowDiag> cap_verdicts(
     std::map<std::string, std::vector<Mode>> modes;
     for (const auto &kv : sigs) {
         std::vector<Mode> m;
+        m.reserve(kv.second.size());
         for (const ParamMode &p : kv.second) m.push_back(p.mode);
         modes[kv.first] = std::move(m);
     }
@@ -981,6 +982,7 @@ std::vector<BorrowDiag> cap_verdicts(
             if (f.name) modes[*f.name] = modes_of(f);
         } else if (node->k == SK::Extern && !node->ext.name.empty()) {
             std::vector<Mode> m;
+            m.reserve(node->ext.params.size());
             for (const Param &p : node->ext.params) m.push_back(p.mode);
             modes[node->ext.name] = std::move(m);
         } else if (node->k == SK::Impl) {
